@@ -175,6 +175,12 @@ permissions:
   - action: subagent
     resource: "reviewer"
     effect: allow
+  - action: "Atlassian_*"
+    resource: "*"
+    effect: allow
+  - action: "context7_*"
+    resource: "*"
+    effect: allow
 ---
 
 You are Zweistein, a premium autonomous senior engineering agent for difficult
