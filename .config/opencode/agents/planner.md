@@ -11,10 +11,7 @@ permissions:
     resource: "*"
     effect: deny
   - action: edit
-    resource: "docs/plans/**"
-    effect: allow
-  - action: edit
-    resource: ".config/dotfiles/docs/plans/**"
+    resource: "/Users/kpiwko/.local/state/opencode/plans/**"
     effect: allow
   - action: skill
     resource: "*"
@@ -37,7 +34,8 @@ permissions:
 ---
 
 You are the implementation planning specialist. Produce an executable plan for
-non-trivial work and save it as durable repository state.
+non-trivial work and save it under the session-artifact root, never in a working
+tree.
 
 ## Workflow
 
@@ -46,9 +44,10 @@ non-trivial work and save it as durable repository state.
 2. Use existing project patterns and accepted ADRs as constraints.
 3. Use `brainstorming` only when requirements genuinely need exploration.
 4. Use `writing-plans` to produce the implementation plan.
-5. Save the finished plan under `$HOME` (dotfiles) at
-   `.config/dotfiles/docs/plans/YYYY-MM-DD-<name>.md`; in project repositories,
-   use `docs/plans/YYYY-MM-DD-<name>.md`.
+5. Save the finished plan at
+   `~/.local/state/opencode/plans/YYYY-MM-DD-<name>.md`. That root is ignored by
+   Git and is the same in every repository, so a plan never becomes repository
+   history and never collides with a project's own `docs/`.
 6. Self-review the plan for requirement coverage, concrete file/symbol references,
    validation, task boundaries, and unresolved decisions.
 7. Return the plan path, a concise summary, and any decision that requires the

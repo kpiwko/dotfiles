@@ -13,5 +13,16 @@ bounded paths required by the task.
 
 ## Plans and Specs Location
 
-- When working in `$HOME` (the dotfiles bare repository), do not create a `docs/` directory directly under `$HOME`. All implementation plans and Superpowers specs/plans must be placed in `.config/dotfiles/docs/plans/` and `.config/dotfiles/docs/superpowers/`.
-- In individual project repositories (e.g. under `devel/*`), keep plans within that repository's own `docs/plans/` or `docs/superpowers/` directory.
+Planning and execution-tracking artifacts never live in a working tree. Write them
+under `~/.local/state/opencode/`, which is ignored by the dotfiles repository:
+
+| Artifact | Path |
+| --- | --- |
+| Implementation plan | `~/.local/state/opencode/plans/YYYY-MM-DD-<name>.md` |
+| Superpowers spec | `~/.local/state/opencode/specs/YYYY-MM-DD-<name>-design.md` |
+| Execution ledger / task reports | `~/.local/state/opencode/sdd/<plan-name>/` |
+
+This applies in every repository, including `$HOME` and `devel/*`: do not create
+`docs/plans/` or `docs/superpowers/` in a project, and do not treat a plan as
+repository history. Plans that must be durable as project knowledge belong in a
+design document or ADR the team chose to keep, not in a session artifact.
