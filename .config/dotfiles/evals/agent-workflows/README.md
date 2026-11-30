@@ -25,7 +25,8 @@ are not required by `prepare`, `compare` or the neutral tests. The budget-heavy
 Relocated 2026-11-03 (P0.2) from
 `/Users/kpiwko/devel/adlc/experiments/02-git-operations/git-pilot-v1/`
 (portable closure only; see `MIGRATION` notes below and
-`.config/dotfiles/docs/plans/2026-11-02-dotfiles-pr-trace-remediation.md`).
+the PR-trace remediation plan, which is a session artifact under
+`~/.local/state/opencode/plans/` rather than repository history).
 
 Basic Git-task END-STATE pilot: return to `main` and fast-forward it to
 `origin/main`, preserving `feature/keep-history` and the untracked user
