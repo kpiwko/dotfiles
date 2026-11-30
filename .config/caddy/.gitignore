@@ -1,4 +1,8 @@
 *.local.caddy
 sites/*.local.caddy
+# Real env files are machine-local; only templates are committed.
+env/*.env
 *.example
 sites/*.example
+!env/*.env.example
+!sites/*.caddy.example

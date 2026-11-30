@@ -1,0 +1,7 @@
+# AgentGateway OpenAI-compatible inference API.
+# Configure a real hostname in a non-.example Caddy site and keep AgentGateway
+# API-key authentication enabled for every externally reachable request.
+agentgateway.example.internal {
+    import cloudflare_tls
+    reverse_proxy 127.0.0.1:17904
+}

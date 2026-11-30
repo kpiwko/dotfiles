@@ -1,0 +1,39 @@
+# OpenShell gateway API over authenticated mTLS.
+#
+# This is an opt-in example: the dotfiles Caddy installer skips *.example files.
+# Activate it only after the gateway is deployed and its PKI bundle is staged:
+#
+#   dotfiles-caddy-install --enable-openshell --hostname openshell.example.com
+#
+# The TLS block inlines the Cloudflare DNS challenge instead of importing
+# cloudflare_tls, because client_auth has to live in the same tls directive as
+# the certificate automation settings. Every request must present a client
+# certificate that verifies against the same CA the gateway verifies callers
+# with. Replace the example hostname with a real name. Cloudflare DNS-01
+# issuance needs only API access to create the TXT record; A/AAAA records are
+# needed only for clients to reach the Mac running Caddy.
+openshell.example.internal {
+	tls {
+		dns cloudflare {$CF_API_TOKEN}
+		client_auth {
+			mode require_and_verify
+			trust_pool file /usr/local/etc/caddy/credentials/openshell/caller-ca.crt
+		}
+	}
+
+	# The gateway is reached through the devcluster Lima host forward
+	# 127.0.0.1:17910 -> guest NodePort 17910. Upstream TLS verification is
+	# mandatory: the server certificate SAN is the in-cluster Service DNS name,
+	# so it is pinned with tls_server_name while the socket stays on loopback.
+	# No h2c, no skip-verify, and no backend auth bypass: the gateway API is
+	# gRPC over HTTP/2 and mTLS on both sides.
+	reverse_proxy https://127.0.0.1:17910 {
+		transport http {
+			tls_trust_pool file /usr/local/etc/caddy/credentials/openshell/gateway-ca.crt
+			tls_client_auth /usr/local/etc/caddy/credentials/openshell/proxy-client.crt /usr/local/etc/caddy/credentials/openshell/proxy-client.key
+			tls_server_name openshell.openshell.svc.cluster.local
+		}
+		# gRPC streaming and websocket-style responses must not be buffered.
+		flush_interval -1
+	}
+}

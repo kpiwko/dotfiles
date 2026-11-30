@@ -4,7 +4,12 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
+import hashlib
 import os
+import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -15,6 +20,34 @@ from pathlib import Path
 
 PLACEHOLDER_TOKENS = {"", "changeme", "your_cloudflare_dns_edit_api_token", "your_api_token_here"}
 PLACEHOLDER_EMAILS = {"", "you@example.com", "admin@example.com", "user@example.com", "changeme"}
+
+# All Caddy placeholder values come from *.env files in the tracked source
+# env/ directory. The merged result is copied into the root-owned system copy
+# that the daemon sources; the set of files is read fresh on every run, is
+# never executed, and never expanded like a shell.
+ENV_SUFFIX = ".env"
+ENV_EXAMPLE_NAME = "cloudflare.env.example"
+SYSTEM_ENV_NAME = "cloudflare.env"
+# Only these variables may reach the root-owned runtime file. Anything else
+# (PATH, IFS, BASH_ENV, HOME, loader variables, ...) would let a user-writable
+# file alter root's environment, so unsupported names are rejected outright.
+ALLOWED_ENV_KEYS = ("CF_API_TOKEN", "ACME_EMAIL")
+ENV_LINE_RE = re.compile(r"^(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*(.*)$")
+ENV_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+# OpenShell opt-in integration. The example site is never installed by a normal
+# run; activation is an explicit, credential-gated operation.
+OPENSHELL_SITE = "openshell.caddy"
+OPENSHELL_EXAMPLE = "openshell.caddy.example"
+OPENSHELL_EXAMPLE_HOST = "openshell.example.internal"
+OPENSHELL_NAMESPACE = "openshell"
+OPENSHELL_BACKEND_NAME = "openshell.openshell.svc.cluster.local"
+OPENSHELL_SERVER_SECRET = "openshell-server-tls"
+OPENSHELL_CLIENT_SECRET = "openshell-client-tls"
+# Every file the active site and the daemon need. They live outside the
+# repository, are root-owned and restricted, and are never symlinked back to
+# user-editable paths.
+OPENSHELL_CREDENTIAL_FILES = ("caller-ca.crt", "gateway-ca.crt", "proxy-client.crt", "proxy-client.key")
 
 
 def env(name: str, default: str) -> str:
@@ -39,6 +72,8 @@ class Config:
     xcaddy: str
     go: str
     mise: str
+    kubectl: str
+    openssl: str
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -60,7 +95,21 @@ class Config:
             xcaddy=env("XCADDY_BIN", "xcaddy"),
             go=env("GO_BIN", "go"),
             mise=env("MISE_BIN", "mise"),
+            kubectl=env("OPENSHELL_KUBECTL", "devcluster-kubectl"),
+            openssl=env("OPENSSL_BIN", "openssl"),
         )
+
+    @property
+    def openshell_credentials(self) -> Path:
+        return self.etc / "credentials" / OPENSHELL_NAMESPACE
+
+    @property
+    def local_env_dir(self) -> Path:
+        return self.src / "env"
+
+    @property
+    def system_env(self) -> Path:
+        return self.etc / "env" / SYSTEM_ENV_NAME
 
 
 def run(cmd: list[str], *, check: bool = True, capture: bool = False) -> subprocess.CompletedProcess[str]:
@@ -75,19 +124,148 @@ def privileged_exists(cfg: Config, path: Path) -> bool:
     return privileged(cfg, "test", "-e", str(path), check=False).returncode == 0
 
 
-def read_env_file(cfg: Config, path: Path) -> dict[str, str]:
+def which(cfg: Config, name: str) -> str | None:
+    if "/" in name:
+        return name if os.access(name, os.X_OK) else None
+    return shutil.which(name)
+
+
+def _unquote_env_value(raw: str, where: str) -> str:
+    """Decode one dotenv value without shell expansion or command substitution."""
+    if raw.startswith("'"):
+        if len(raw) < 2 or not raw.endswith("'"):
+            raise RuntimeError(f"{where}: unterminated single-quoted value")
+        return raw[1:-1]
+    if raw.startswith('"'):
+        if len(raw) < 2 or not raw.endswith('"'):
+            raise RuntimeError(f"{where}: unterminated double-quoted value")
+        body = raw[1:-1]
+        decoded: list[str] = []
+        index = 0
+        while index < len(body):
+            char = body[index]
+            if char != "\\":
+                decoded.append(char)
+                index += 1
+                continue
+            if index + 1 >= len(body):
+                raise RuntimeError(f"{where}: trailing backslash in value")
+            escaped = body[index + 1]
+            replacement = {'"': '"', "\\": "\\"}.get(escaped)
+            if replacement is None:
+                raise RuntimeError(f"{where}: unsupported escape \\{escaped}")
+            decoded.append(replacement)
+            index += 2
+        return "".join(decoded)
+    # A bare value may carry a trailing comment introduced by whitespace.
+    match = re.match(r"^(.*?)[ \t]+#", raw)
+    return (match.group(1) if match else raw).rstrip()
+
+
+def parse_env_text(text: str, where: str) -> dict[str, str]:
+    """Parse a bounded KEY=VALUE file: comments, blank lines, quoted values only.
+
+    No shell expansion, command substitution, or eval is ever performed.
+    Duplicate definitions within one file are rejected rather than allowing a
+    last-wins surprise.
+    """
     values: dict[str, str] = {}
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = raw.rstrip("\r")
+        if "\x00" in line:
+            raise RuntimeError(f"{where}:{lineno}: NUL byte in env file")
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match = ENV_LINE_RE.match(stripped)
+        if not match:
+            raise RuntimeError(f"{where}:{lineno}: expected KEY=VALUE or a # comment")
+        key, raw_value = match.group(1), match.group(2)
+        if key in values:
+            raise RuntimeError(f"{where}:{lineno}: duplicate definition of {key}")
+        values[key] = _unquote_env_value(raw_value, f"{where}:{lineno}")
+    return values
+
+
+def _require_safe_env_value(key: str, value: str, where: str) -> None:
+    """Reject values that cannot be represented as one literal env line.
+
+    The merged runtime copy is sourced by sh in caddy-start and reload_caddy
+    (and read as dotenv by `caddy --envfile`). Values are serialized with
+    shlex single-quoting, which sh and dotenv both read literally; a control
+    character or a single quote would make that representation unsafe.
+    """
+    if ENV_CONTROL_RE.search(value):
+        raise RuntimeError(f"{where}: {key} contains a control character")
+    if "'" in value:
+        raise RuntimeError(f"{where}: {key} contains a single quote, which cannot be serialized safely")
+
+
+def load_local_env(cfg: Config) -> dict[str, str]:
+    """Merge and validate every regular *.env file in the source env/ directory.
+
+    Files are read in sorted name order so the merge is deterministic. Hidden
+    files, *.example templates, backups, subdirectories, and symlinks are not
+    sources. Duplicate definitions across files are rejected, and a missing or
+    invalid CF_API_TOKEN/ACME_EMAIL fails before any privileged change.
+    """
+    directory = cfg.local_env_dir
     try:
-        result = privileged(cfg, "cat", str(path), capture=True, check=False)
-        if result.returncode == 0:
-            for raw in result.stdout.splitlines():
-                line = raw.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                key, value = line.split("=", 1)
-                values[key.strip()] = value.strip().strip('"').strip("'")
-    except (FileNotFoundError, PermissionError):
-        pass
+        entries = sorted(directory.iterdir(), key=lambda path: path.name)
+    except FileNotFoundError:
+        entries = []
+    except OSError as exc:
+        raise RuntimeError(f"cannot read {directory}: {exc}") from exc
+
+    values: dict[str, str] = {}
+    sources: dict[str, str] = {}
+    loaded: list[str] = []
+    for entry in entries:
+        if entry.name.startswith(".") or not entry.name.endswith(ENV_SUFFIX):
+            continue
+        if entry.is_symlink():
+            raise RuntimeError(f"{entry}: symlinked env files are not accepted")
+        if not entry.is_file():
+            continue
+        try:
+            text = entry.read_text(encoding="utf-8")
+        except UnicodeDecodeError as exc:
+            raise RuntimeError(f"{entry}: env file is not valid UTF-8") from exc
+        except OSError as exc:
+            raise RuntimeError(f"cannot read {entry}: {exc}") from exc
+        parsed = parse_env_text(text, str(entry))
+        for key, value in parsed.items():
+            if key not in ALLOWED_ENV_KEYS:
+                raise RuntimeError(
+                    f"{entry}: unsupported variable {key}; supported variables are "
+                    f"{', '.join(ALLOWED_ENV_KEYS)}"
+                )
+            if key in values:
+                raise RuntimeError(
+                    f"{entry}: duplicate definition of {key} (already defined in {sources[key]})"
+                )
+            values[key] = value
+            sources[key] = str(entry)
+        loaded.append(entry.name)
+
+    if not loaded:
+        target = directory / "cloudflare.env"
+        raise RuntimeError(
+            f"no *.env files in {directory}; create one before installing:\n"
+            f"  cp {directory / ENV_EXAMPLE_NAME} {target}\n"
+            f"  chmod 600 {target}\n"
+            f"  $EDITOR {target}   # set CF_API_TOKEN and ACME_EMAIL\n"
+            "then rerun dotfiles-caddy-install"
+        )
+
+    token = values.get("CF_API_TOKEN", "")
+    email = values.get("ACME_EMAIL", "")
+    if is_placeholder_token(token):
+        raise RuntimeError(f"CF_API_TOKEN is missing or still a placeholder in {directory}/*.env")
+    if is_placeholder_email(email):
+        raise RuntimeError(f"ACME_EMAIL is missing or still a placeholder in {directory}/*.env")
+    for key, value in values.items():
+        _require_safe_env_value(key, value, sources[key])
     return values
 
 
@@ -108,90 +286,96 @@ def is_placeholder_email(value: str) -> bool:
     return value in PLACEHOLDER_EMAILS or value.endswith("@example.com") or value.endswith("@example.internal")
 
 
-def discover_acme_email() -> str:
-    for name in ("DNS_ACME_EMAIL", "ACME_EMAIL"):
-        value = os.environ.get(name, "")
-        if not is_placeholder_email(value):
-            return value
-    result = run(["git", "config", "--get", "user.email"], check=False, capture=True)
-    value = result.stdout.strip() if result.returncode == 0 else ""
-    return value if not is_placeholder_email(value) else ""
-
-def discover_token() -> str:
-    for name in ("CF_API_TOKEN", "CLOUDFLARE_API_TOKEN", "AI_DEV_CF_API_TOKEN", "DEVCLUSTER_CF_API_TOKEN"):
-        value = os.environ.get(name, "")
-        if not is_placeholder_email(value):
-            return value
-    return ""
-
-
-
 def create_directories(cfg: Config) -> None:
     privileged(cfg, "mkdir", "-p", str(cfg.etc / "sites"), str(cfg.etc / "snippets"), str(cfg.etc / "env"), str(cfg.log), str(cfg.var))
     privileged(cfg, "chmod", "0750", str(cfg.etc), str(cfg.log), str(cfg.var))
     privileged(cfg, "chmod", "0700", str(cfg.etc / "env"))
 
 
-def sync_dir(cfg: Config, source: Path, destination: Path) -> None:
-    privileged(cfg, "rm", "-rf", str(destination))
-    privileged(cfg, "mkdir", "-p", str(destination))
-    for item in source.iterdir():
-        if item.name.endswith(".example"):
-            continue
-        target = destination / item.name
-        if item.is_dir():
-            shutil.copytree(item, target)
-        else:
-            privileged(cfg, "install", *cfg.install_owner_flags, "-m", "0644", str(item), str(target))
+def sync_dir(cfg: Config, source: Path, destination: Path, preserve: tuple[str, ...] = ()) -> None:
+    """Replace a managed config directory while preserving explicit opt-ins.
+
+    The activated OpenShell site is opt-in state, not repository content, so a
+    normal reinstall must not delete it. Credentials live in a separate,
+    untouched directory.
+    """
+    with tempfile.TemporaryDirectory() as stash_dir:
+        stashed: dict[str, Path] = {}
+        for name in preserve:
+            existing = destination / name
+            if privileged_exists(cfg, existing):
+                stash = Path(stash_dir) / name
+                privileged(cfg, "cp", str(existing), str(stash))
+                stashed[name] = stash
+        privileged(cfg, "rm", "-rf", str(destination))
+        privileged(cfg, "mkdir", "-p", str(destination))
+        for item in source.iterdir():
+            if item.name.endswith(".example"):
+                continue
+            target = destination / item.name
+            if item.is_dir():
+                shutil.copytree(item, target)
+            else:
+                privileged(cfg, "install", *cfg.install_owner_flags, "-m", "0644", str(item), str(target))
+        for name, stash in stashed.items():
+            privileged(cfg, "install", *cfg.install_owner_flags, "-m", "0644", str(stash), str(destination / name))
 
 
 def sync_config(cfg: Config) -> None:
-    sync_dir(cfg, cfg.src / "sites", cfg.etc / "sites")
+    sync_dir(cfg, cfg.src / "sites", cfg.etc / "sites", preserve=(OPENSHELL_SITE,))
     sync_dir(cfg, cfg.src / "snippets", cfg.etc / "snippets")
     privileged(cfg, "install", *cfg.install_owner_flags, "-m", "0644", str(cfg.src / "Caddyfile"), str(cfg.etc / "Caddyfile"))
 
 
-def write_cloudflare_env(cfg: Config, token: str, email: str) -> None:
-    lines = [f"# Copied to {cfg.etc}/env/cloudflare.env by dotfiles-caddy-install", f"CF_API_TOKEN={token}"]
-    if not is_placeholder_email(email):
-        lines.append(f"ACME_EMAIL={email}")
+def _read_system_env_text(cfg: Config) -> str | None:
+    if not privileged_exists(cfg, cfg.system_env):
+        return None
+    result = privileged(cfg, "cat", str(cfg.system_env), capture=True, check=False)
+    if result.returncode != 0:
+        detail = (result.stderr or "").strip().splitlines()
+        reason = detail[-1] if detail else "no detail"
+        raise RuntimeError(f"cannot read {cfg.system_env}: {reason}")
+    return result.stdout
+
+
+def render_env_text(values: dict[str, str], source: Path) -> str:
+    """Serialize exactly the allowed variables; the system copy is fully derived.
+
+    No pre-existing runtime lines are preserved, so stale values, stale
+    `export KEY=` forms, and unrelated variables cannot survive as a second
+    source of truth.
+    """
+    lines = [f"# Managed by dotfiles-caddy-install from {source}/*.env."]
+    for key in ALLOWED_ENV_KEYS:
+        lines.append(f"{key}={shlex.quote(values[key])}")
+    return "\n".join(lines) + "\n"
+
+
+def install_env_text(cfg: Config, text: str) -> None:
     with tempfile.NamedTemporaryFile("w", delete=False) as handle:
-        handle.write("\n".join(lines) + "\n")
+        handle.write(text)
         tmp = handle.name
     try:
-        privileged(cfg, "install", *cfg.install_owner_flags, "-m", "0600", tmp, str(cfg.etc / "env/cloudflare.env"))
+        privileged(cfg, "install", *cfg.install_owner_flags, "-m", "0600", tmp, str(cfg.system_env))
     finally:
         Path(tmp).unlink(missing_ok=True)
 
 
-def bootstrap_cloudflare_env(cfg: Config) -> bool:
-    path = cfg.etc / "env/cloudflare.env"
-    token = discover_token()
-    email = discover_acme_email()
+def sync_system_env(cfg: Config, values: dict[str, str]) -> None:
+    """Make the root-owned runtime copy the canonical serialization of sources.
 
-    if not privileged_exists(cfg, path):
-        if not is_placeholder_token(token) and not is_placeholder_email(email):
-            write_cloudflare_env(cfg, token, email)
-            print(f"dotfiles-caddy-install: populated {path} from shell environment.", file=sys.stderr)
-            return True
-        privileged(cfg, "install", *cfg.install_owner_flags, "-m", "0600", str(cfg.src / "env/cloudflare.env.example"), str(path))
-        print(f"dotfiles-caddy-install: created {path} from the example template.", file=sys.stderr)
-        print("Edit it now and set a real CF_API_TOKEN and ACME_EMAIL before starting Caddy.", file=sys.stderr)
-        return False
-
-    values = read_env_file(cfg, path)
-    token = values.get("CF_API_TOKEN", token)
-    email = values.get("ACME_EMAIL", email)
-    if not is_placeholder_token(token) and not is_placeholder_email(email):
-        # Only rewrite when the file is missing a value we can supply; an
-        # already-complete file is left byte-for-byte alone so user comments
-        # and any extra keys survive.
-        if values.get("CF_API_TOKEN") != token or values.get("ACME_EMAIL") != email:
-            write_cloudflare_env(cfg, token, email)
-        return True
-    
-    print(f"dotfiles-caddy-install: {path} contains a placeholder email or token.", file=sys.stderr)
-    return False
+    The daemon still reads only this protected copy. Operators add or edit
+    env/*.env; every install, enable, and refresh reapplies the rendered values
+    here before validation or reload. Unchanged content is not rewritten.
+    """
+    desired = render_env_text(values, cfg.local_env_dir)
+    if _read_system_env_text(cfg) == desired:
+        return
+    install_env_text(cfg, desired)
+    print(
+        f"dotfiles-caddy-install: updated {cfg.system_env} from {cfg.local_env_dir}/*.env.",
+        file=sys.stderr,
+    )
 
 
 def find_xcaddy(cfg: Config) -> str | None:
@@ -233,13 +417,8 @@ def build_caddy(cfg: Config) -> None:
 
 
 def validate_config(cfg: Config) -> None:
-    values = read_env_file(cfg, cfg.etc / "env/cloudflare.env")
-    child_env = os.environ.copy()
-    child_env.update(values)
-    child_env.setdefault("CF_API_TOKEN", "placeholder-for-validation")
-    child_env.setdefault("ACME_EMAIL", "admin@example.internal")
     privileged(cfg, str(cfg.caddy_bin), "validate", "--config", str(cfg.etc / "Caddyfile"), "--adapter", 
-               "caddyfile", "--envfile", str(cfg.etc / "env/cloudflare.env"), check=True)
+               "caddyfile", "--envfile", str(cfg.system_env), check=True)
 
 
 def deploy_daemon(cfg: Config) -> None:
@@ -258,10 +437,561 @@ def deploy_daemon(cfg: Config) -> None:
     privileged(cfg, cfg.launchctl, "kickstart", "-k", f"system/{cfg.launchd_label}")
 
 
+# --- OpenShell opt-in integration -----------------------------------------
+
+
+@dataclass(frozen=True)
+class OpenshellBundle:
+    server_ca: bytes
+    server_cert: bytes
+    client_ca: bytes
+    client_cert: bytes
+    client_key: bytes
+
+
+def _require_tool(cfg: Config, name: str, purpose: str) -> str:
+    found = which(cfg, name)
+    if not found:
+        raise RuntimeError(f"{name} is required {purpose} but was not found")
+    return found
+
+
+def _write_private(path: Path, data: bytes) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+
+
+def _private_temp(data: bytes) -> Path:
+    fd, name = tempfile.mkstemp()
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+    return Path(name)
+
+
+def fetch_secret_key(cfg: Config, secret: str, key: str) -> bytes:
+    """Read one Secret entry as the invoking user. Never logs its contents."""
+    kubectl = _require_tool(cfg, cfg.kubectl, "to read the OpenShell PKI Secrets")
+    result = subprocess.run(
+        [
+            kubectl,
+            "get",
+            "secret",
+            secret,
+            "-n",
+            OPENSHELL_NAMESPACE,
+            "-o",
+            f'go-template={{{{index .data "{key}"}}}}',
+        ],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        detail = result.stderr.strip().splitlines()
+        reason = detail[-1] if detail else "no detail"
+        raise RuntimeError(f"cannot read Secret {OPENSHELL_NAMESPACE}/{secret} ({key}): {reason}")
+    encoded = result.stdout.strip()
+    if not encoded or encoded == "<no value>":
+        raise RuntimeError(f"Secret {OPENSHELL_NAMESPACE}/{secret} has no {key} entry")
+    try:
+        return base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise RuntimeError(f"Secret {OPENSHELL_NAMESPACE}/{secret} ({key}) is not valid base64 data") from exc
+
+
+def read_openshell_bundle(cfg: Config) -> OpenshellBundle:
+    return OpenshellBundle(
+        server_ca=fetch_secret_key(cfg, OPENSHELL_SERVER_SECRET, "ca.crt"),
+        server_cert=fetch_secret_key(cfg, OPENSHELL_SERVER_SECRET, "tls.crt"),
+        client_ca=fetch_secret_key(cfg, OPENSHELL_CLIENT_SECRET, "ca.crt"),
+        client_cert=fetch_secret_key(cfg, OPENSHELL_CLIENT_SECRET, "tls.crt"),
+        client_key=fetch_secret_key(cfg, OPENSHELL_CLIENT_SECRET, "tls.key"),
+    )
+
+
+def _openssl(cfg: Config, *args: str) -> subprocess.CompletedProcess[str]:
+    openssl = _require_tool(cfg, cfg.openssl, "to validate the OpenShell PKI bundle")
+    return subprocess.run([openssl, *args], text=True, capture_output=True, check=False)
+
+
+def _public_key_digest(pem: str) -> str:
+    body = "".join(line for line in pem.splitlines() if not line.startswith("-----"))
+    return hashlib.sha256("".join(body.split()).encode()).hexdigest()
+
+
+def validate_openshell_bundle(cfg: Config, bundle: OpenshellBundle) -> None:
+    """Validate chain, key match, and backend SAN without printing secrets."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        ca = root / "ca.crt"
+        server = root / "server.crt"
+        client = root / "client.crt"
+        client_key = root / "client.key"
+        _write_private(ca, bundle.server_ca)
+        _write_private(server, bundle.server_cert)
+        _write_private(client, bundle.client_cert)
+        _write_private(client_key, bundle.client_key)
+
+        if bundle.server_ca != bundle.client_ca:
+            raise RuntimeError(
+                "the server and client Secrets carry different CAs; the chart no longer uses the "
+                "shared identity this integration relies on, so no credentials were staged"
+            )
+
+        for label, cert in (("server", server), ("client", client)):
+            verified = _openssl(cfg, "verify", "-CAfile", str(ca), str(cert))
+            if verified.returncode != 0:
+                raise RuntimeError(f"{label} certificate does not chain to the gateway CA")
+
+        cert_pub = _openssl(cfg, "x509", "-in", str(client), "-noout", "-pubkey")
+        key_pub = _openssl(cfg, "pkey", "-in", str(client_key), "-pubout")
+        if cert_pub.returncode != 0 or key_pub.returncode != 0:
+            raise RuntimeError("cannot derive the client certificate public key for key-match validation")
+        if _public_key_digest(cert_pub.stdout) != _public_key_digest(key_pub.stdout):
+            raise RuntimeError("the client certificate and private key do not match")
+
+        san = _openssl(cfg, "x509", "-in", str(server), "-noout", "-ext", "subjectAltName")
+        if san.returncode != 0 or f"DNS:{OPENSHELL_BACKEND_NAME}" not in san.stdout:
+            raise RuntimeError(
+                f"server certificate is missing the required SAN {OPENSHELL_BACKEND_NAME}"
+            )
+
+
+def _artifact_name(kind: str) -> str:
+    return f".openshell.{kind}-{os.getpid()}-{secrets.token_hex(6)}"
+
+
+def _remove_artifact(cfg: Config, path: Path | None) -> None:
+    if path is None:
+        return
+    privileged(cfg, "rm", "-rf", str(path), check=False)
+
+
+def stage_openshell_credentials(cfg: Config, bundle: OpenshellBundle) -> Path:
+    """Stage validated credentials in a protected sibling directory.
+
+    The live credential directory is not touched until the candidate config has
+    been validated against these staged paths. caller-ca.crt and gateway-ca.crt
+    are the same shared CA the chart uses to verify callers and sign the server
+    certificate; the client bundle proves it.
+    """
+    live = cfg.openshell_credentials
+    parent = live.parent
+    staging = parent / _artifact_name("staging")
+    privileged(cfg, "mkdir", "-p", str(parent))
+    privileged(cfg, "chmod", "0700", str(parent))
+    privileged(cfg, "mkdir", str(staging))
+    privileged(cfg, "chmod", "0700", str(staging))
+    payload = {
+        "caller-ca.crt": bundle.server_ca,
+        "gateway-ca.crt": bundle.server_ca,
+        "proxy-client.crt": bundle.client_cert,
+        "proxy-client.key": bundle.client_key,
+    }
+    try:
+        for name in OPENSHELL_CREDENTIAL_FILES:
+            tmp = _private_temp(payload[name])
+            try:
+                privileged(
+                    cfg,
+                    "install",
+                    *cfg.install_owner_flags,
+                    "-m",
+                    "0600",
+                    str(tmp),
+                    str(staging / name),
+                )
+            finally:
+                tmp.unlink(missing_ok=True)
+    except BaseException:
+        _remove_artifact(cfg, staging)
+        raise
+    return staging
+
+
+OPENSHELL_EXAMPLE_CREDENTIALS = "/usr/local/etc/caddy/credentials/openshell"
+
+
+def render_openshell_site(cfg: Config, hostname: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?", hostname):
+        raise RuntimeError(f"invalid hostname: {hostname!r}")
+    example = cfg.src / "sites" / OPENSHELL_EXAMPLE
+    try:
+        text = example.read_text()
+    except OSError as exc:
+        raise RuntimeError(f"cannot read the OpenShell site example {example}: {exc}") from exc
+    if text.count(OPENSHELL_EXAMPLE_HOST) != 1:
+        raise RuntimeError(
+            f"{example} must contain exactly one {OPENSHELL_EXAMPLE_HOST} placeholder"
+        )
+    if OPENSHELL_EXAMPLE_CREDENTIALS not in text:
+        raise RuntimeError(
+            f"{example} must reference the canonical credential directory {OPENSHELL_EXAMPLE_CREDENTIALS}"
+        )
+    active = text.replace(OPENSHELL_EXAMPLE_HOST, hostname).replace(
+        OPENSHELL_EXAMPLE_CREDENTIALS, str(cfg.openshell_credentials)
+    )
+    if "require_and_verify" not in active or "tls_insecure_skip_verify" in active:
+        raise RuntimeError("the OpenShell site example does not carry the required mTLS posture")
+    return active
+
+
+def _installed_site_paths(cfg: Config) -> list[str]:
+    """List active site files except the OpenShell site being replaced."""
+    result = privileged(
+        cfg,
+        "ls",
+        "-1",
+        str(cfg.etc / "sites"),
+        capture=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or "").strip().splitlines()
+        reason = detail[-1] if detail else "no detail"
+        raise RuntimeError(f"cannot list {cfg.etc / 'sites'}: {reason}")
+    directory = cfg.etc / "sites"
+    return [
+        str(directory / name)
+        for name in result.stdout.splitlines()
+        if name.endswith(".caddy") and name != OPENSHELL_SITE
+    ]
+
+
+def validate_candidate_site(cfg: Config, site_text: str) -> None:
+    """Adapt and validate the candidate site with the rest of the live config.
+
+    The candidate is staged in a temporary directory and the active OpenShell
+    site (if any) is excluded, so a rejected candidate never reaches the working
+    configuration and a re-enable does not collide with itself.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        candidate = root / OPENSHELL_SITE
+        candidate.write_text(site_text)
+        lines = [
+            "{",
+            "\temail {$ACME_EMAIL}",
+            "}",
+            "",
+            f"import {cfg.etc / 'snippets'}/*.caddy",
+        ]
+        lines.extend(f"import {path}" for path in _installed_site_paths(cfg))
+        lines.append(f"import {candidate}")
+        config = root / "Caddyfile"
+        config.write_text("\n".join(lines) + "\n")
+        result = privileged(
+            cfg,
+            str(cfg.caddy_bin),
+            "validate",
+            "--config",
+            str(config),
+            "--adapter",
+            "caddyfile",
+            "--envfile",
+            str(cfg.system_env),
+            check=False,
+            capture=True,
+        )
+        if result.returncode != 0:
+            detail = (result.stderr or "").strip().splitlines()
+            reason = detail[-1] if detail else "no detail"
+            raise RuntimeError(f"candidate OpenShell site failed Caddy validation: {reason}")
+
+
+def install_openshell_site(cfg: Config, site_text: str) -> None:
+    """Replace the site file with a same-directory rename.
+
+    The temporary file and the final rename are two steps; this is a file
+    replacement, not an atomic multi-file transaction. The running daemon only
+    changes after a successful reload.
+    """
+    target = cfg.etc / "sites" / OPENSHELL_SITE
+    staged = target.parent / _artifact_name("site-new")
+    tmp = _private_temp(site_text.encode())
+    try:
+        privileged(
+            cfg,
+            "install",
+            *cfg.install_owner_flags,
+            "-m",
+            "0644",
+            str(tmp),
+            str(staged),
+        )
+        privileged(cfg, "mv", "-f", str(staged), str(target))
+    finally:
+        tmp.unlink(missing_ok=True)
+        _remove_artifact(cfg, staged)
+
+
+def _backup_site(cfg: Config) -> Path | None:
+    site = cfg.etc / "sites" / OPENSHELL_SITE
+    if not privileged_exists(cfg, site):
+        return None
+    backup = site.parent / _artifact_name("site-backup")
+    try:
+        privileged(cfg, "cp", "-p", str(site), str(backup))
+        privileged(cfg, "chmod", "0600", str(backup))
+    except BaseException:
+        _remove_artifact(cfg, backup)
+        raise
+    return backup
+
+
+def _move_live_to_backup(cfg: Config) -> Path | None:
+    live = cfg.openshell_credentials
+    if not privileged_exists(cfg, live):
+        return None
+    backup = live.parent / _artifact_name("credentials-backup")
+    privileged(cfg, "mv", str(live), str(backup))
+    return backup
+
+
+def _rollback_credentials(cfg: Config, backup: Path | None, had_credentials: bool) -> list[str]:
+    live = cfg.openshell_credentials
+    errors: list[str] = []
+    try:
+        if backup is not None:
+            if privileged_exists(cfg, live):
+                privileged(cfg, "rm", "-rf", str(live))
+            if privileged_exists(cfg, backup):
+                privileged(cfg, "mv", str(backup), str(live))
+        elif not had_credentials and privileged_exists(cfg, live):
+            # First install: the promoted directory has no predecessor.
+            privileged(cfg, "rm", "-rf", str(live))
+        # had_credentials with no backup means the live directory was never
+        # moved aside (the rename failed before any mutation); leave it alone.
+    except BaseException as exc:
+        errors.append(f"credentials: {exc}")
+    return errors
+
+
+def _restore_site(cfg: Config, site_backup: Path | None, had_site: bool) -> None:
+    target = cfg.etc / "sites" / OPENSHELL_SITE
+    if site_backup is not None and privileged_exists(cfg, site_backup):
+        privileged(
+            cfg,
+            "install",
+            *cfg.install_owner_flags,
+            "-m",
+            "0644",
+            str(site_backup),
+            str(target),
+        )
+    elif not had_site:
+        privileged(cfg, "rm", "-f", str(target), check=False)
+
+
+def _rollback_site(cfg: Config, site_backup: Path | None, had_site: bool) -> list[str]:
+    try:
+        _restore_site(cfg, site_backup, had_site)
+    except BaseException as exc:
+        return [f"site: {exc}"]
+    return []
+
+
+def _staged_site_text(site_text: str, live: Path, staging: Path) -> str:
+    live_text = str(live)
+    if live_text not in site_text:
+        raise RuntimeError(
+            f"active site does not reference the canonical credential path {live_text}; refusing to activate"
+        )
+    return site_text.replace(live_text, str(staging))
+
+
+def reload_caddy(cfg: Config) -> None:
+    """Hand the running daemon the managed Caddyfile.
+
+    Caddy v2.9.1 adapts the Caddyfile in the reload command's own process, but
+    `caddy reload` accepts no --envfile flag (only `run` and `validate` do), and
+    the {$CF_API_TOKEN}/{$ACME_EMAIL} substitutions come from the adapting
+    process's environment. A missing ACME_EMAIL is not a soft default: adapt
+    fails on the global `email` directive. So the root-only env file is sourced
+    inside the privileged shell, using the same idiom as caddy-start, which
+    keeps the values out of argv and out of captured output.
+
+    A source failure aborts before the reload runs. That matters because sh
+    continues past a failed or syntactically broken source file, which would
+    otherwise let ambient CF_API_TOKEN/ACME_EMAIL values silently stand in for
+    the managed file instead of failing the activation.
+    """
+    env_file = cfg.system_env
+    result = privileged(
+        cfg,
+        "sh",
+        "-c",
+        f'set -a; . {shlex.quote(str(env_file))} || exit "$?"; set +a; exec "$@"',
+        "sh",
+        str(cfg.caddy_bin),
+        "reload",
+        "--config",
+        str(cfg.etc / "Caddyfile"),
+        "--adapter",
+        "caddyfile",
+        check=False,
+        capture=True,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or "").strip().splitlines()
+        reason = detail[-1] if detail else "no detail"
+        raise RuntimeError(
+            f"Caddy is not running or refused the reload ({reason}); the running configuration was not changed"
+        )
+
+
+def require_base_install(cfg: Config) -> None:
+    if not privileged_exists(cfg, cfg.etc / "Caddyfile"):
+        raise RuntimeError(
+            "Caddy is not installed yet; run dotfiles-caddy-install once before enabling OpenShell"
+        )
+    if not privileged_exists(cfg, cfg.etc / "sites"):
+        raise RuntimeError(f"missing {cfg.etc / 'sites'}; rerun the base install first")
+
+
+def enable_openshell(cfg: Config, hostname: str, env_values: dict[str, str]) -> None:
+    """Explicit opt-in: sync env, fetch, validate, stage, activate.
+
+    Live credentials and the live site are untouched until the candidate config
+    has validated against a protected staging directory. Activation uses two
+    directory renames (live aside, staged into place); on any install or reload
+    failure both the site and credential bytes are restored from protected
+    backups. A change to the canonical local env file is applied to the
+    protected runtime copy before validation, so this is a complete one-command
+    update.
+    """
+    require_base_install(cfg)
+    sync_system_env(cfg, env_values)
+    build_caddy(cfg)
+    site_text = render_openshell_site(cfg, hostname)
+    bundle = read_openshell_bundle(cfg)
+    validate_openshell_bundle(cfg, bundle)
+    live = cfg.openshell_credentials
+    staging = stage_openshell_credentials(cfg, bundle)
+    try:
+        validate_candidate_site(cfg, _staged_site_text(site_text, live, staging))
+    except BaseException:
+        _remove_artifact(cfg, staging)
+        raise
+
+    site = cfg.etc / "sites" / OPENSHELL_SITE
+    had_site = privileged_exists(cfg, site)
+    had_credentials = privileged_exists(cfg, live)
+    dir_backup: Path | None = None
+    site_backup: Path | None = None
+    try:
+        site_backup = _backup_site(cfg)
+        if had_credentials:
+            dir_backup = _move_live_to_backup(cfg)
+        privileged(cfg, "mv", str(staging), str(live))
+        install_openshell_site(cfg, site_text)
+        reload_caddy(cfg)
+    except BaseException as exc:
+        errors = _rollback_credentials(cfg, dir_backup, had_credentials)
+        errors += _rollback_site(cfg, site_backup, had_site)
+        _remove_artifact(cfg, staging)
+        if errors:
+            kept = [
+                str(path)
+                for path in (dir_backup, site_backup)
+                if path is not None and privileged_exists(cfg, path)
+            ]
+            suffix = f"; protected backup kept at {', '.join(kept)}" if kept else ""
+            raise RuntimeError(
+                f"activation failed ({exc}); rollback incomplete: {'; '.join(errors)}{suffix}"
+            ) from exc
+        _remove_artifact(cfg, dir_backup)
+        _remove_artifact(cfg, site_backup)
+        raise RuntimeError(f"activation failed and was rolled back: {exc}") from exc
+    _remove_artifact(cfg, dir_backup)
+    _remove_artifact(cfg, site_backup)
+    print(f"dotfiles-caddy-install: OpenShell site enabled for {hostname}.", file=sys.stderr)
+
+
+def _read_active_site(cfg: Config) -> str:
+    site = cfg.etc / "sites" / OPENSHELL_SITE
+    result = privileged(cfg, "cat", str(site), capture=True, check=False)
+    if result.returncode != 0:
+        detail = (result.stderr or "").strip().splitlines()
+        reason = detail[-1] if detail else "no detail"
+        raise RuntimeError(f"cannot read {site}: {reason}")
+    return result.stdout
+
+
+def refresh_openshell(cfg: Config, env_values: dict[str, str]) -> None:
+    """Explicit rotation: sync env, fetch the bundle, validate, restage, reload.
+
+    The site is not rewritten. Credentials are staged and validated against the
+    active site's canonical paths before the live directory is swapped; a
+    failed reload restores the previous credential bytes. The protected env
+    copy is updated first and intentionally not rolled back, because it mirrors
+    the operator's canonical local file rather than activation state.
+    """
+    require_base_install(cfg)
+    if not privileged_exists(cfg, cfg.etc / "sites" / OPENSHELL_SITE):
+        raise RuntimeError(
+            f"{cfg.etc / 'sites' / OPENSHELL_SITE} is not active; run --enable-openshell first"
+        )
+    sync_system_env(cfg, env_values)
+    build_caddy(cfg)
+    bundle = read_openshell_bundle(cfg)
+    validate_openshell_bundle(cfg, bundle)
+    live = cfg.openshell_credentials
+    site_text = _read_active_site(cfg)
+    staging = stage_openshell_credentials(cfg, bundle)
+    try:
+        validate_candidate_site(cfg, _staged_site_text(site_text, live, staging))
+    except BaseException:
+        _remove_artifact(cfg, staging)
+        raise
+
+    dir_backup: Path | None = None
+    had_credentials = privileged_exists(cfg, live)
+    try:
+        if had_credentials:
+            dir_backup = _move_live_to_backup(cfg)
+        privileged(cfg, "mv", str(staging), str(live))
+        reload_caddy(cfg)
+    except BaseException as exc:
+        errors = _rollback_credentials(cfg, dir_backup, had_credentials)
+        _remove_artifact(cfg, staging)
+        if errors:
+            kept = [str(p) for p in (dir_backup,) if p is not None and privileged_exists(cfg, p)]
+            suffix = f"; protected backup kept at {', '.join(kept)}" if kept else ""
+            raise RuntimeError(
+                f"refresh failed ({exc}); credential rollback incomplete: {'; '.join(errors)}{suffix}"
+            ) from exc
+        _remove_artifact(cfg, dir_backup)
+        raise RuntimeError(f"refresh failed and credentials were rolled back: {exc}") from exc
+    _remove_artifact(cfg, dir_backup)
+    print("dotfiles-caddy-install: OpenShell credentials refreshed.", file=sys.stderr)
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="dotfiles-caddy-install")
     parser.add_argument("--clean", action="store_true", help="wipe sites/snippets before syncing")
     parser.add_argument("--reinstall", action="store_true", help="alias for --clean")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--enable-openshell",
+        action="store_true",
+        help="read and validate the OpenShell PKI bundle, then activate its site",
+    )
+    group.add_argument(
+        "--refresh-openshell",
+        action="store_true",
+        help="re-read the current OpenShell PKI bundle after a real rotation and reload",
+    )
+    parser.add_argument(
+        "--hostname",
+        default=env("OPENSHELL_CADDY_HOSTNAME", ""),
+        help="public hostname for --enable-openshell (default: $OPENSHELL_CADDY_HOSTNAME)",
+    )
     return parser.parse_args(argv)
 
 
@@ -271,13 +1001,41 @@ def main(argv: list[str] | None = None) -> int:
     if not role_enabled(cfg):
         print("dotfiles-caddy-install: none of ai-server, cluster, or dev roles is enabled.", file=sys.stderr)
         return 1
+    conflicting_flags = (args.clean or args.reinstall) and (
+        args.enable_openshell or args.refresh_openshell
+    )
+    if conflicting_flags:
+        print(
+            "dotfiles-caddy-install: --clean/--reinstall cannot be combined with the OpenShell integration flags.",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        env_values = load_local_env(cfg)
+    except RuntimeError as exc:
+        print(f"dotfiles-caddy-install: {exc}", file=sys.stderr)
+        return 1
     create_directories(cfg)
-    if args.clean or args.reinstall:
-        privileged(cfg, "rm", "-rf", str(cfg.etc / "sites"), str(cfg.etc / "snippets"))
-        create_directories(cfg)
-    sync_config(cfg)
-    if not bootstrap_cloudflare_env(cfg):
+    if args.enable_openshell or args.refresh_openshell:
+        if not args.hostname and args.enable_openshell:
+            print(
+                "dotfiles-caddy-install: --enable-openshell requires --hostname (or $OPENSHELL_CADDY_HOSTNAME).",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            if args.enable_openshell:
+                enable_openshell(cfg, args.hostname, env_values)
+            else:
+                refresh_openshell(cfg, env_values)
+        except RuntimeError as exc:
+            print(f"dotfiles-caddy-install: {exc}", file=sys.stderr)
+            return 1
         return 0
+    # --clean/--reinstall are handled by sync_config's own remove-and-replace,
+    # which stashes the activated OpenShell site before clearing each directory.
+    sync_config(cfg)
+    sync_system_env(cfg, env_values)
     build_caddy(cfg)
     validate_config(cfg)
     deploy_daemon(cfg)
