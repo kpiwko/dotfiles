@@ -1,0 +1,191 @@
+# OpenShell in-cluster gateway configuration (pinned chart 0.1.8).
+#
+# This is the single source of truth for the reproducible offline render. It is
+# applied to the vendored chart in chart/ by render.sh; no other values file and
+# no `--set` overrides exist, so the rendered bytes are a function of this file
+# plus the pinned chart tarball only.
+#
+# Deliberate boundaries (see README.md):
+#   * Cluster-scoped add-ons and application workloads live elsewhere. This
+#     stage owns only the OpenShell gateway and the sandbox prerequisites.
+#   * No credentials are rendered. TLS/PKI and the sandbox JWT keys are created
+#     in-cluster by the chart's pre-install hook at deployment time, and the
+#     credential-storage key-encryption key is created by deploy.sh when absent.
+#   * No public ingress, no Gateway API, no OpenShift Route.
+
+# One SQLite-backed replica. Multi-replica requires an external database.
+replicaCount: 1
+workload:
+  kind: statefulset
+
+# Pin every trusted image to the chart release instead of relying on a floating
+# tag. Digests are intentionally not invented here; the tag is the pinned
+# release the chart was published for.
+global:
+  image:
+    registry: ghcr.io/nvidia
+    tag: "0.1.8"
+    pullPolicy: IfNotPresent
+gateway:
+  image:
+    repository: openshell/gateway
+    tag: "0.1.8"
+sandboxRuntime:
+  image:
+    repository: openshell/sandbox
+    tag: "0.1.8"
+supervisor:
+  image:
+    repository: openshell/supervisor
+    tag: "0.1.8"
+  # No shared supervisor Deployment (supervisor_topology is left unset). Each
+  # sandbox gets its own supervisor Pod (os-supervisor-*) in the
+  # openshell-sandboxes namespace, created by the Kubernetes driver from its
+  # Sandbox template; that Pod is separate from the workload Pod and never runs
+  # inside it.
+  podDisruptionBudget:
+    enabled: false
+
+# Release identity. The chart's default nameOverride is already "openshell";
+# it is restated so the release name cannot change the rendered resource names.
+nameOverride: openshell
+fullnameOverride: ""
+serviceAccount:
+  create: true
+sandboxServiceAccount:
+  create: true
+
+# Chart-hosted, namespace-scoped prerequisites for sandbox pods: ServiceAccount,
+# Role, RoleBinding, and the SSH ingress NetworkPolicy, rendered into
+# openshell-sandboxes. The gateway driver never creates workspace namespaces.
+workspaceResources:
+  enabled: true
+
+# Restrict sandbox SSH ingress on sandbox pods to this gateway's pod.
+networkPolicy:
+  enabled: true
+
+# Bounded gateway footprint for the 4 vCPU / 7.4 GiB devcluster node.
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+
+service:
+  type: ClusterIP
+  port: 8080
+  healthPort: 8081
+  metricsPort: 9090
+
+# Plaintext Prometheus scrape endpoint on TCP 9090, reachable only through the
+# ClusterIP Service. The gateway API itself is TLS/mTLS; this listener is not.
+metrics:
+  tls:
+    enabled: false
+
+podSecurityContext:
+  fsGroup: 1000
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+  seccompProfile:
+    type: RuntimeDefault
+
+# The live Agent Sandbox API check is performed by deploy.sh through
+# devcluster-kubectl before anything is applied. The chart's own check is a
+# template-time capability lookup that cannot run for an offline render, so it
+# is disabled here and replaced by that explicit live preflight.
+agentSandbox:
+  preflight:
+    enabled: false
+
+server:
+  name: openshell
+  logLevel: info
+  # Opt out of anonymous OpenShell telemetry; this gateway is not enrolled in a
+  # telemetry backend and must not emit unrequested outbound traffic.
+  telemetryEnabled: false
+  # Sandbox pods are preprovisioned into a dedicated namespace by
+  # namespaces.yaml and never auto-created by the driver.
+  sandboxNamespace: openshell-sandboxes
+  dbUrl: "sqlite:/var/openshell/openshell.db"
+  # Block-backed local-path storage. local-path does not support volume
+  # expansion, so these sizes are final.
+  dataStorageSize: 2Gi
+  dataStorageClass: local-path
+  workspaceDefaultStorageSize: 2Gi
+  workspaceStorageClass: local-path
+  # Kubernetes user namespaces are not enabled until a real sandbox start
+  # proves kernel and image support for them. This switch does not control
+  # Landlock: Landlock availability is a separate kernel property, and it is
+  # never traded for a fail-open sandbox policy.
+  enableUserNamespaces: false
+  # Leave empty to derive https://openshell.openshell.svc.cluster.local:8080,
+  # which is already a SAN on the generated server certificate.
+  grpcEndpoint: ""
+  disableTls: false
+  # TOML schema v2 gateway config file.
+  drivers:
+    kubernetes:
+      # Callers may not supply driver JSON; Kubernetes resources still require
+      # resource-admission approval.
+      allowDriverConfig: false
+      resourceAdmission:
+        enabled: true
+      # All sandboxes in the one preprovisioned namespace. No per-workspace
+      # namespaces and no namespace discovery.
+      workspaceMode: shared
+  auth:
+    # Never accept unauthenticated users. The protected API must be verified
+    # with a positive and a negative access check before this is trusted.
+    allowUnauthenticatedUsers: false
+  tls:
+    # Chart PKI: HTTPS with client-certificate authentication (mTLS).
+    enableMtls: true
+    certSecretName: openshell-server-tls
+    clientCaSecretName: openshell-server-client-ca
+    clientTlsSecretName: openshell-client-tls
+  # Sandbox supervisors receive only ca.crt from openshell-client-tls; the user
+  # client private key is never projected into a supervisor. deploy.sh copies
+  # exactly that CA into a same-named Secret in the sandbox namespace.
+  # Generated by deploy.sh at deployment time when absent. Never vendored.
+  credentialStorage:
+    existingSecret: openshell-credential-storage-kek
+  credentialDrivers: {}
+  sandboxJwt: {}
+
+# Pre-install/pre-upgrade hook Job that mints the server/client mTLS Secrets and
+# the sandbox JWT signing key in-cluster. Helm hooks are not executed by a plain
+# apply, so deploy.sh applies this phase explicitly and waits for completion.
+# The generator is idempotent and leaves existing Secrets untouched, so reruns
+# do not rotate certificates or break registered clients.
+pkiInitJob:
+  enabled: true
+  timeoutSeconds: 120
+  failOnTimeout: true
+  # The built-in SANs already cover openshell, the Service name, the
+  # cluster.local FQDN, localhost, and 127.0.0.1.
+  serverDnsNames:
+    - openshell.openshell.svc.cluster.local
+  serverIpAddresses: []
+
+certManager:
+  enabled: false
+
+# No public ingress paths.
+grpcRoute:
+  enabled: false
+openshiftRoute:
+  enabled: false
+
+autoscaling:
+  enabled: false
+
+imagePullSecrets: []

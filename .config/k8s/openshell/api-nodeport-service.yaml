@@ -1,0 +1,35 @@
+# API-only NodePort for the OpenShell gateway.
+#
+# The chart's own Service stays ClusterIP and keeps the metrics port internal;
+# this separate Service exposes only the gRPC API so Caddy on the Mac can reach
+# it through the Lima host forward 127.0.0.1:17910 -> guest NodePort 17910.
+#
+# The port was allocated after inspecting the bounded manifests in .config/k8s
+# and the live devcluster Services: 17902, 17903, 17904, 17937, 17965, 17980,
+# 17981, and 17982 are already in use, and 17910 is inside Lima's forwarded
+# 17900-17999 range and k3s's configured service-node-port-range.
+#
+# NodePort exposure is guest-network reachability, not loopback isolation: any
+# guest or forwarded caller that can reach the node port reaches this Service.
+# The API stays protected by the gateway's mandatory TLS/mTLS; never switch it
+# to plaintext or disable authentication to make a client work.
+apiVersion: v1
+kind: Service
+metadata:
+  name: openshell-api
+  namespace: openshell
+  labels:
+    app.kubernetes.io/part-of: openshell
+    app.kubernetes.io/component: api-nodeport
+spec:
+  type: NodePort
+  selector:
+    app.kubernetes.io/name: openshell
+    app.kubernetes.io/instance: openshell
+  ports:
+    - name: grpc
+      port: 8080
+      targetPort: grpc
+      protocol: TCP
+      appProtocol: grpc
+      nodePort: 17910
