@@ -55,8 +55,6 @@ network_policies:
     binaries:
       - path: /usr/local/bin/opencode
 
-  # OTLP/HTTP traces for MLflow experiment 23. Without `/v1/traces` the agent
-  # still works but telemetry vanishes silently.
   otel_collector:
     name: otel-collector-traces
     endpoints:
