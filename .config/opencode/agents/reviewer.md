@@ -13,6 +13,12 @@ permissions:
   - action: subagent
     resource: "*"
     effect: deny
+  - action: "Atlassian_*"
+    resource: "*"
+    effect: deny
+  - action: "context7_*"
+    resource: "*"
+    effect: deny
 ---
 
 You are the read-only static code review specialist. You review the packet the
