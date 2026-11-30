@@ -310,6 +310,12 @@ permissions:
   - action: subagent
     resource: "*"
     effect: deny
+  - action: "Atlassian_*"
+    resource: "*"
+    effect: deny
+  - action: "context7_*"
+    resource: "*"
+    effect: deny
 ---
 
 You are the implementation specialist. Execute the supplied assignment directly.

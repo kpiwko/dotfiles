@@ -28,7 +28,7 @@
     "servers": {
       "Atlassian": {
         "type": "remote",
-        "url": "https://mcp.atlassian.com/v1/mcp/authv2"
+        "url": "https://mcp.atlassian.com/v2/mcp"
       },
       "context7": {
         "type": "remote",
@@ -48,18 +48,6 @@
       }
     }
   },
-  "permissions": [
-    {
-      "action": "Atlassian_*",
-      "resource": "*",
-      "effect": "deny"
-    },
-    {
-      "action": "context7_*",
-      "resource": "*",
-      "effect": "deny"
-    }
-  ],
   "compaction": {
     "auto": true,
     "keep": {
