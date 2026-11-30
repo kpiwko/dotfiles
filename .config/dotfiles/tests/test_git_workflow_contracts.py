@@ -1,8 +1,7 @@
 """Static Git-workflow contract tests for agent and skill instructions.
 
-Task B1 of the Git-workflow evaluation plan
-(.config/dotfiles/docs/plans/2026-10-22-git-workflow-mlflow-evaluation.md)
-requires focused delegation and safety rules in the orchestrator, worker, and
+Task B1 of the Git-workflow evaluation plan (a session artifact under
+`~/.local/state/opencode/plans/`) requires focused delegation and safety rules in the orchestrator, worker, and
 planner agent instructions plus the init-change and publish-change skills.
 
 These tests check concrete examples, phrases, and permission boundaries only.

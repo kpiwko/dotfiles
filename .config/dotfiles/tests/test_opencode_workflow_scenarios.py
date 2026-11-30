@@ -1,8 +1,7 @@
 """Offline scenario-validation tests for the fixed OpenCode workflow scenarios.
 
-Task 4A of the PR-trace remediation plan
-(.config/dotfiles/docs/plans/2026-11-02-dotfiles-pr-trace-remediation.md,
-common validation baseline) requires the SAME fixed scenario definitions
+Task 4A of the PR-trace remediation plan (a session artifact under
+`~/.local/state/opencode/plans/`, common validation baseline) requires the SAME fixed scenario definitions
 before and after each affected phase, stored under
 ``.config/dotfiles/tests/fixtures/opencode_workflow/scenarios.json``.
 

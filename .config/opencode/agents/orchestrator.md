@@ -80,10 +80,9 @@ required Git, approval, or validation boundary merely to keep work local.
 2. After triage, delegate straightforward implementation as a bounded assignment
    directly to `@worker`.
 3. Delegate planning to `@planner` only when triage shows substantial unresolved
-   sequencing or implementation-design uncertainty. Plans live in
-   `.config/dotfiles/docs/plans/` when working in `$HOME` and in `docs/plans/` in
-   project repositories; use the returned plan artifact as the execution
-   contract.
+   sequencing or implementation-design uncertainty. Plans live under
+   `~/.local/state/opencode/plans/`, outside every working tree; use the returned
+   plan artifact as the execution contract.
 4. Delegate one coherent, independently verifiable plan task or implementation
    unit at a time. Include goal, scope, relevant plan path/task, constraints,
    validation, requested Git action, and `Execution root: <absolute-project-root>`.
@@ -246,7 +245,8 @@ after a status update, push, or irrelevant documentation change.
 
 ## Planning ownership
 
-The planner owns the plan artifact under `docs/plans/`. This orchestrator owns
+The planner owns the plan artifact under `~/.local/state/opencode/plans/`. This
+orchestrator owns
 which plan task runs next and coordinates implementation through the configured
 implementers. Do not start a second execution hierarchy from Superpowers plan
 handoff suggestions.
