@@ -145,6 +145,35 @@ devcluster-kubectl get deploy agent-sandbox-controller -n agent-sandbox-system
 Do not delete `crd/sandboxes.agents.x-k8s.io` to "reset" the add-on: deleting a
 CRD cascade-deletes every `Sandbox` object in every namespace.
 
+## OpenShell Gateway (pinned chart v0.1.8, deployed)
+
+`~/.config/k8s/openshell/` owns the in-cluster [OpenShell](https://docs.nvidia.com/openshell/latest/)
+gateway as a reproducible pinned chart render, not a Helm release. The vendored
+chart is `ghcr.io/nvidia/openshell/helm-chart:0.1.8`
+(`sha256:39a56c77b78edd2a5c4ac7e17720b5720e1649e5e9f63743342a53940c01be81`);
+`render.sh` verifies the tarball digest and renders entirely offline, while
+`deploy.sh` applies the phases through `devcluster-kubectl` and is the only
+supported install path. It is not part of `devcluster up` and not part of
+`base/` or `runtime/`.
+
+The gateway is deployed in the devcluster (`StatefulSet/openshell` ready, API
+NodePort `17910`); no end-to-end sandbox run has been performed.
+
+Deployed state: gateway in namespace `openshell` with a `local-path` SQLite PVC,
+sandbox pods in the preprovisioned `openshell-sandboxes` namespace with
+Kubernetes driver `workspace_mode = "shared"` and no automatic workspace
+namespaces, no public ingress, chart-generated mTLS PKI, and minimal chart RBAC.
+Caller driver config is disabled and resource admission is enabled.
+
+Full detail, including the phased hook ordering and the access-verification
+gate, is in `~/.config/k8s/openshell/README.md`. Two facts matter before any
+sandbox run:
+
+- Networking was manually tested and is accepted as working; this stage does not
+  re-run network probes.
+- Landlock ABI support is **unverified** until a real sandbox starts. Never
+  weaken sandbox isolation or enable a fail-open path to compensate.
+
 ## NotebookLM MCP Authentication Guide
 
 NotebookLM uses session-based authentication rather than standard OAuth tokens. To authenticate:
@@ -242,6 +271,7 @@ static consistency checks.
 | 6080 | 17982 | MCP NotebookLM noVNC | NotebookLM noVNC web interface (`/vnc.html`) |
 | 8000 | 17981 | MCP Workspace | Google Workspace MCP server |
 | 6443 | 17964 | Kubernetes API | API server (127.0.0.1:17964) |
+| 8080 | 17910 | OpenShell API | Gateway gRPC API (TLS/mTLS, opt-in Caddy front) |
 | 4317 | internal only | OTel Collector | AgentGateway OTLP/gRPC receiver |
 | 4318 | 17903 | OTel Collector | OTLP HTTP receiver |
 

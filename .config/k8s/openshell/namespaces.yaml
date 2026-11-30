@@ -1,0 +1,23 @@
+# Preprovisioned namespaces for the OpenShell gateway.
+#
+# Applied by deploy.sh before any chart resource. The chart does not create its
+# release namespace, and openshell-sandboxes must exist before the chart's
+# sandbox ServiceAccount, Role, RoleBinding, and NetworkPolicy are applied
+# there.
+#
+# These are plain Namespaces with no ownerReferences and no Helm labels: the
+# gateway release must never delete them, and any sandbox PVCs in
+# openshell-sandboxes must survive a gateway uninstall.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openshell
+  labels:
+    app.kubernetes.io/part-of: openshell
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openshell-sandboxes
+  labels:
+    app.kubernetes.io/part-of: openshell
