@@ -1,1 +1,4 @@
 roles
+
+# Generated raw evaluation exports (MLflow traces; never commit bulk data)
+evals/raw-data/
