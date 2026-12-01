@@ -25,24 +25,26 @@ model is `Qwen3.8-27B-NT`.
 - `reviewer` uses the AgentGateway `reviewer` alias.
 
 The primary orchestrator and default root model use
-`agentgateway-gemini/gemini`.
+`agentgateway-gemini/architect`.
 
 ## AgentGateway inference boundary
 
 OpenCode uses two providers that target the same AgentGateway deployment and
 authenticate with `AGENTGATEWAY_API_KEY`:
 
-- `agentgateway` uses `AGENTGATEWAY_BASE_URL` and OpenAI-compatible requests
-  for `omnipower`, `architect`, `worker`, `reviewer`, and `spade`.
-- `agentgateway-gemini` uses `AGENTGATEWAY_GEMINI_BASE_URL` and the native
-  Gemini API for `gemini`. This avoids OpenAI-format translation during chained
-  Gemini function calls while preserving AgentGateway routing and telemetry.
+- `agentgateway` uses `AGENTGATEWAY_BASE_URL` (`/v1`, OpenAI-compatible) for
+  `supercoder`, `worker`, `reviewer`, and `illusionist`.
+- `agentgateway-gemini` uses `AGENTGATEWAY_GEMINI_BASE_URL` (`/v1beta`) and the
+  native Gemini API for `omnipower`, `architect`, and `spade`. This avoids
+  OpenAI-format translation during chained Gemini function calls while
+  preserving AgentGateway routing and telemetry.
 
-`omnipower` routes to Enmaas Claude Opus 5.5, `architect` routes to Enmaas
-GPT-6.1 Sol with direct OpenAI Terra fallback, `worker` routes to Enmaas GLM
-5.3, `reviewer` routes to Enmaas Claude Sonnet 5.5, `spade` routes to Enmaas
-GPT-6 Luna with direct OpenAI Luna fallback, and
-`gemini` explicitly targets Vertex Gemini 3.8 Flash.
+Vertex is the primary route: `supercoder` targets Claude Opus 5.5, `omnipower`
+targets Gemini 4 Carbon, `architect` targets Gemini 4 Neon, `spade` targets
+Gemini 4 Hydrogen, and `reviewer` targets Claude Sonnet 5.5, each with the
+matching EnMaaS model as a lower-priority backup where one exists. `worker`
+uses the free EnMaaS Muse model, and `illusionist` remains on EnMaaS DeepSeek
+V4.1 Flash.
 
 AgentGateway keeps its SQLite request database on its own PVC. MLflow remains
 the telemetry backend through the existing OpenTelemetry collector and is not

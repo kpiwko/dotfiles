@@ -112,6 +112,15 @@ def test_agentgateway_config_uses_expected_models_and_secret_boundary() -> None:
     assert "url: sqlite:///data/agentgateway.db" in config
     assert "mode: strict" in config
     for model in (
+        "vertex-gemini-4-carbon",
+        "vertex-gemini-4-neon",
+        "vertex-gemini-4-hydrogen",
+        "vertex-claude-opus-5-5",
+        "vertex-claude-sonnet-5-5",
+        "enmaas-gemini-4-carbon",
+        "enmaas-gemini-4-neon",
+        "enmaas-gemini-4-hydrogen",
+        "enmaas-muse",
         "enmaas-opus-5-5",
         "enmaas-sonnet-5-5",
         "enmaas-gpt-6-1-sol",
@@ -120,25 +129,29 @@ def test_agentgateway_config_uses_expected_models_and_secret_boundary() -> None:
         "openai-gpt-5-6-luna",
         "enmaas-glm-5-3",
         "enmaas-deepseek-4-1-flash",
-        "gemini",
     ):
         assert f"name: {model}" in config, model
+    assert "name: gemini\n" not in config
+    assert "gemini-3.8-flash" not in config
     assert config.count("- type: responses") == 2
     completions_blocks = config.split("- name: ")[1:]
-    assert len([block for block in completions_blocks if "- type: completions" in block]) == 3
+    assert len([block for block in completions_blocks if "- type: completions" in block]) == 7
     assert any(
         block.startswith("enmaas-deepseek-4-1-flash")
         and "model: rits/deepseek-ai/DeepSeek-V4.1-Flash-1017" in block
         for block in completions_blocks
     )
     assert "finalTransformation:" not in config
-    assert "- model: enmaas-gpt-6-1-sol" in config
-    assert "- model: openai-gpt-5-6-terra" in config
-    assert config.count("- model: openai-gpt-5-6-luna") == 1
-    assert config.count("- model: enmaas-gpt-6-luna") == 1
-    assert config.count("- model: enmaas-glm-5-3") == 1
+    assert "model: anthropic/claude-opus-5-5" in config
+    assert "model: anthropic/claude-sonnet-5-5" in config
+    assert "model: google/gemini-4-neon" in config
+    assert "- model: vertex-gemini-4-carbon" in config
+    assert "- model: enmaas-gemini-4-carbon" in config
+    assert "- model: vertex-claude-opus-5-5" in config
+    assert "- model: vertex-claude-sonnet-5-5" in config
     assert config.count("- model: enmaas-sonnet-5-5") == 1
     assert config.count("- model: enmaas-deepseek-4-1-flash") == 1
+    assert config.count("- model: enmaas-muse") == 1
     assert "frontendPolicies:" in config
     assert "host: otel-collector.ai-dev.svc.cluster.local:4317" in config
     assert "protocol: grpc" in config
@@ -158,29 +171,50 @@ def test_agentgateway_catalog_overlay_and_kustomization() -> None:
     kustomization = (BASE / "kustomization.yaml").read_text()
 
     assert catalog_path.is_file()
-    for model in ("gpt-5.6-terra", "gpt-6.1-sol", "gpt-5.6-luna", "gpt-6-luna", "claude-opus-5-5", "rits/zai-org/glm-5-3", "claude-sonnet-5-5", "gemini-3.8-flash"):
+    for model in (
+        "gpt-5.6-terra",
+        "gpt-6.1-sol",
+        "gpt-5.6-luna",
+        "gpt-6-luna",
+        "claude-opus-5-5",
+        "rits/zai-org/glm-5-3",
+        "claude-sonnet-5-5",
+        "gemini-4-carbon",
+        "gemini-4-neon",
+        "gemini-4-hydrogen",
+        "rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4",
+    ):
         assert model in catalog_text
         assert any(model in provider.get("models", {}) for provider in catalog["providers"].values())
+    assert "gemini-3.8-flash" not in catalog_text
     assert "catalog-overlay.json" in kustomization
     assert "agentgateway-config" in kustomization
 
 
 ILLUSIONIST_UPSTREAM_MODEL = "rits/deepseek-ai/DeepSeek-V4.1-Flash-1017"
+MUSE_UPSTREAM_MODEL = "rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4"
 
 
-def test_agentgateway_catalog_prices_only_illusionist_upstream_as_free() -> None:
+def test_agentgateway_catalog_prices_deepseek_and_muse_as_free() -> None:
     catalog = json.loads((BASE / "catalog-overlay.json").read_text())
 
     custom_models = catalog["providers"]["custom"]["models"]
-    assert custom_models[ILLUSIONIST_UPSTREAM_MODEL]["rates"] == {
+    free_rates = {
         "input": "0",
         "output": "0",
         "cacheRead": "0",
         "cacheWrite": "0",
     }
+    assert custom_models[ILLUSIONIST_UPSTREAM_MODEL]["rates"] == free_rates
+    assert custom_models[MUSE_UPSTREAM_MODEL]["rates"] == free_rates
     assert [name for name in custom_models if "deepseek" in name.lower()] == [
         ILLUSIONIST_UPSTREAM_MODEL
     ]
+    assert [
+        name
+        for name, model in custom_models.items()
+        if model["rates"] == free_rates
+    ] == [ILLUSIONIST_UPSTREAM_MODEL, MUSE_UPSTREAM_MODEL]
     # Existing priced routes are unchanged.
     assert custom_models["gpt-6-luna"]["rates"] == {
         "input": "0.10",
@@ -231,45 +265,36 @@ def test_opencode_agents_reference_only_agentgateway_models() -> None:
     config = json.loads((ROOT / ".config" / "opencode" / "opencode.jsonc").read_text())
     agents = ROOT / ".config" / "opencode" / "agents"
 
-    assert config["model"] == "agentgateway/architect"
+    assert config["model"] == "agentgateway-gemini/architect"
     assert config["default_agent"] == "orchestrator"
     assert set(config["providers"]) == {"agentgateway", "agentgateway-gemini"}
     agentgateway = config["providers"]["agentgateway"]
     assert agentgateway["package"] == "@opencode/ai/providers/openai-compatible"
     assert agentgateway["settings"]["baseURL"] == "{env:AGENTGATEWAY_BASE_URL}"
     assert set(agentgateway["models"]) == {
-        "omnipower",
-        "architect",
+        "supercoder",
         "worker",
         "illusionist",
         "reviewer",
-        "spade",
     }
-    architect = agentgateway["models"]["architect"]
-    assert architect["modelID"] == "architect"
-    assert architect["package"] == "@opencode/ai/providers/openai-compatible/responses"
-    assert architect["settings"]["reasoningEffort"] == "medium"
-    assert {variant["id"] for variant in architect["variants"]} == {
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-    }
-    assert architect["capabilities"]["reasoning"] == {
-        "supported": True,
-        "effort": ["low", "medium", "high", "xhigh"],
-    }
-    assert architect["limit"]["context"] == 350000
-    illusionist = agentgateway["models"]["illusionist"]
-    assert illusionist["modelID"] == "illusionist"
-    assert "DeepSeek" in illusionist["name"]
     gemini_provider = config["providers"]["agentgateway-gemini"]
     assert gemini_provider["package"] == "@opencode/ai/providers/google"
     assert gemini_provider["settings"]["baseURL"] == "{env:AGENTGATEWAY_GEMINI_BASE_URL}"
     assert gemini_provider["headers"] == {
         "Authorization": "Bearer {env:AGENTGATEWAY_API_KEY}"
     }
-    assert gemini_provider["models"]["gemini"]["modelID"] == "gemini"
+    assert set(gemini_provider["models"]) == {"omnipower", "architect", "spade"}
+    architect = gemini_provider["models"]["architect"]
+    assert architect["modelID"] == "architect"
+    assert "Gemini 4 Neon" in architect["name"]
+    assert "variants" not in architect
+    assert architect["limit"]["context"] == 350000
+    supercoder = agentgateway["models"]["supercoder"]
+    assert supercoder["modelID"] == "supercoder"
+    assert "Claude Opus 5.5" in supercoder["name"]
+    illusionist = agentgateway["models"]["illusionist"]
+    assert illusionist["modelID"] == "illusionist"
+    assert "DeepSeek" in illusionist["name"]
     otel_plugin = next(
         plugin
         for plugin in config["plugins"]
@@ -287,16 +312,15 @@ def test_opencode_agents_reference_only_agentgateway_models() -> None:
         frontmatter = agent.read_text().split("---", 2)[1]
         model = next(line.split(":", 1)[1].strip() for line in frontmatter.splitlines() if line.startswith("model:"))
         assert model in {
-            "agentgateway/architect",
-            "agentgateway/architect#high",
+            "agentgateway-gemini/architect",
+            "agentgateway-gemini/omnipower",
             "agentgateway/illusionist",
-            "agentgateway/omnipower",
             "agentgateway/reviewer",
             "agentgateway/worker",
         }
 
-    assert "model: agentgateway/architect" in (agents / "orchestrator.md").read_text()
-    assert "model: agentgateway/architect" in (agents / "planner.md").read_text()
+    assert "model: agentgateway-gemini/architect" in (agents / "orchestrator.md").read_text()
+    assert "model: agentgateway-gemini/architect" in (agents / "planner.md").read_text()
     orchestrator = (agents / "orchestrator.md").read_text()
     assert 'resource: "implement-local"' not in orchestrator
     assert 'resource: "implement-maas"' not in orchestrator
@@ -342,6 +366,6 @@ def test_operator_docs_explain_agentgateway_telemetry_contract() -> None:
     assert "realized cost" in k8s_readme
     assert "fixed MLflow experiment" in k8s_readme
     assert "agentgateway-gemini" in opencode_readme
-    assert "Gemini API for `gemini`" in opencode_readme
+    assert "native Gemini API" in opencode_readme
     assert "new OpenCode session or service restart" in opencode_readme
     assert "AGENTGATEWAY_GEMINI_BASE_URL" in env_example
