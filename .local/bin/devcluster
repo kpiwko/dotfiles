@@ -278,10 +278,20 @@ provision_agentgateway_secrets() {
     fi
   done
 
-  expected_vertex_credentials="$HOME/.config/opencode/itpc-ca-993e2467de-opencode-vertex.json"
   vertex_credentials_source="${GOOGLE_APPLICATION_CREDENTIALS:-}"
-  if [ "$vertex_credentials_source" != "$expected_vertex_credentials" ] || [ ! -r "$vertex_credentials_source" ]; then
-    echo "devcluster: error: configured Vertex credentials source is invalid" >&2
+  if [ -z "$vertex_credentials_source" ]; then
+    echo "devcluster: error: GOOGLE_APPLICATION_CREDENTIALS is not set" >&2
+    exit 1
+  fi
+  case "$vertex_credentials_source" in
+    /*) ;;
+    *)
+      echo "devcluster: error: GOOGLE_APPLICATION_CREDENTIALS must be an absolute path" >&2
+      exit 1
+      ;;
+  esac
+  if [ ! -f "$vertex_credentials_source" ] || [ ! -r "$vertex_credentials_source" ]; then
+    echo "devcluster: error: configured Vertex credentials source is not a readable file" >&2
     exit 1
   fi
 

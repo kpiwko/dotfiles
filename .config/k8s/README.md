@@ -56,11 +56,11 @@ be separately approved.
 
 AgentGateway is a standalone Deployment with a single SQLite-backed replica.
 Its ConfigMap is read-only repository state; provider credentials are loaded
-only from `agentgateway-secrets`. The bounded source identity file
-`~/.config/opencode/itpc-ca-993e2467de-opencode-vertex.json` must be readable;
-its contents are materialized only as the `vertex-credentials.json` Secret key,
-mounted read-only in the AgentGateway Pod, and never committed, printed, or
-passed as a host path to the Pod.
+only from `agentgateway-secrets`. The Vertex service-account JSON named by
+`GOOGLE_APPLICATION_CREDENTIALS` must be an absolute readable file; its contents
+are materialized only as the `vertex-credentials.json` Secret key, mounted
+read-only in the AgentGateway Pod, and never committed, printed, or passed as a
+host path to the Pod.
 
 The model aliases are `omnipower`, `architect`, `worker`, `reviewer`, `spade`,
 and `gemini`. Omnipower uses Enmaas Claude Opus 5.5; architect uses Enmaas
