@@ -88,10 +88,11 @@ export it in the shell, which takes precedence) so AgentGateway spans land in
 experiment 23 as well; a stale value such as `21` will route only AgentGateway
 traffic to the wrong experiment.
 
-The AgentGateway model catalog prices built-in public provider/model pairs. Add
-an Enmaas override only after its billing rate and the emitted
-provider/model-label pair are verified. Do not substitute an upstream public
-price for an Enmaas bill.
+The catalog tracks Vertex routes at public Vertex rates. EnMaaS Gemini backups
+mirror the corresponding Vertex rate because EnMaaS serves those Vertex models;
+the EnMaaS-only Muse and DeepSeek routes are free. Add or change an EnMaaS
+override only after its billing rate and emitted provider/model-label pair are
+verified.
 
 ## Agent Sandbox (pinned v1.0.10)
 
@@ -290,40 +291,18 @@ OpenCode -- OpenAI-compatible or native Gemini model request --> AgentGateway
 Future telemetry backends (metrics, logs, or alternative trace backends) should
 be attached to the Collector rather than directly to OpenCode.
 
-## OpenCode Project Configuration (.envrc)
+## OpenCode telemetry
 
-Projects can configure OpenCode telemetry in their `.envrc`:
+Telemetry is configured centrally, not per project. OpenCode's plugin sends
+`x-mlflow-experiment-id: 23` from `~/.config/opencode/opencode.jsonc`, and
+`agentgateway-secrets` supplies `MLFLOW_EXPERIMENT_ID` to AgentGateway. No
+per-project `.envrc` exports are required, and `OPENCODE_OTLP_HEADERS` cannot
+override the plugin header while the `otlpHeaders` option is set.
 
-```bash
-export MLFLOW_EXPERIMENT_ID=23
-
-export OPENCODE_ENABLE_TELEMETRY=1
-export OPENCODE_OTLP_ENDPOINT="https://otel.example.internal"
-export OPENCODE_OTLP_PROTOCOL="http/protobuf"
-
-export OPENCODE_OTLP_HEADERS="x-mlflow-experiment-id=$MLFLOW_EXPERIMENT_ID"
-
-export OPENCODE_RESOURCE_ATTRIBUTES="service.name=opencode,service.namespace=dotfiles"
-
-# Keep logs/metrics disabled at plugin side until backends are added:
-export OPENCODE_DISABLE_LOGS=1
-```
-
-The shared service configuration (`~/.config/opencode/opencode.jsonc`) already
-sends `x-mlflow-experiment-id: 23` through the plugin's `otlpHeaders` option,
-which takes precedence over `OPENCODE_OTLP_HEADERS`; exporting
-`OPENCODE_OTLP_HEADERS` from a project `.envrc` therefore does **not** change
-the header OpenCode actually sends while that plugin option is set. The
-environment variable only becomes effective if the `otlpHeaders` plugin option
-is removed or changed in the shared configuration (a supported configuration
-change requiring an OpenCode service restart). Experiment 23 is the fixed
-target for the shared service; to deviate per project, change the plugin
-option explicitly rather than relying on the environment variable to override
-it silently.
-
-The shared OpenCode service batches telemetry from concurrent sessions, so a
-fixed MLflow experiment is required. Filter traces by OpenCode session/trace
-attributes instead of creating one MLflow experiment per session.
+To change the experiment, update the shared plugin configuration and the
+secret, then restart OpenCode and reload AgentGateway. See
+`~/.config/opencode/README.md` for the client contract and the AgentGateway
+telemetry section above for the cost-attribution boundary.
 
 ## Commands Reference
 

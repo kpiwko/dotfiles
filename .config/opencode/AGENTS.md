@@ -11,6 +11,23 @@ Do not search all of `$HOME` for repositories or `.git` directories. Avoid
 broad `glob` or recursive `grep` searches rooted at `$HOME`; inspect only named,
 bounded paths required by the task.
 
+## Documentation map
+
+Read the narrowest document before changing an area:
+
+| Area | Canonical document |
+| --- | --- |
+| OpenCode, agents, providers, models | `~/.config/opencode/README.md` |
+| OpenCode policy modules | `~/.config/opencode/policies/README.md` |
+| Kubernetes AI stack | `~/.config/k8s/README.md` |
+| OpenShell gateway | `~/.config/k8s/openshell/README.md` |
+| OpenShell sandbox for OpenCode | `~/.config/k8s/openshell/opencode/README.md` |
+| Caddy reverse proxy and TLS | `~/.config/caddy/README.md` |
+| Top-level setup and roles | `~/.config/dotfiles/README.md` |
+
+These documents are repository state. Keep them current instead of relying on
+session history.
+
 ## Plans and Specs Location
 
 Planning and execution-tracking artifacts never live in a working tree. Write them

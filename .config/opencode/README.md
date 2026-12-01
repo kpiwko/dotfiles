@@ -18,6 +18,9 @@ export LITEMAAS_API_KEY="..."
 `LITEMAAS_BASE_URL` already includes `/v1`. The configured MaaS implementation
 model is `Qwen3.8-27B-NT`.
 
+The full environment contract, including AgentGateway, EnMaaS, Vertex, MLflow,
+and MCP variables, is in `~/.config/opencode/env.example`.
+
 ## Implementation agents
 
 - `worker` uses the AgentGateway `worker` alias.
@@ -26,6 +29,21 @@ model is `Qwen3.8-27B-NT`.
 
 The primary orchestrator and default root model use
 `agentgateway-gemini/architect`.
+
+## Agents, skills, and ADRs
+
+- `orchestrator.md` — user-facing primary agent and task router.
+- `worker.md` — default AgentGateway implementation specialist.
+- `planner.md` — planning specialist for complex sequencing and
+  multi-component tasks.
+- `architect.md` — architecture specialist that persists durable decisions as
+  ADRs under `docs/`.
+- `reviewer.md` — read-only reviewer.
+- `zweistein.md` — explicitly selected premium autonomous engineering path.
+
+Skills live in `~/.config/opencode/skills/`, including `init-change` and
+`publish-change`, which publish through `sandbox-git`. ADR template:
+`~/.config/opencode/ADR-TEMPLATE.md`.
 
 ## AgentGateway inference boundary
 
@@ -62,9 +80,8 @@ TODO (deferred 2026-10-29): a fixed upstream release or maintained fork must
 emit the session's final assistant output before ending the root span. The
 fix owner is the upstream plugin, not this setup — do not patch the npm cache
 or add Collector I/O mapping. Track and re-evaluate upstream releases
-periodically; a remediation plan exists in the local working tree only
-(`.config/dotfiles/docs/plans/2026-10-26-opencode-mlflow-investigation-remediation.md`,
-untracked) and is not part of this repository's committed documentation.
+periodically. Keep remediation notes under `~/.local/state/opencode/`, not in
+the repository.
 
 This note lives here rather than in `opencode.jsonc` because the dotfiles
 manifest tests parse that file with strict `json.loads`, so it is kept
