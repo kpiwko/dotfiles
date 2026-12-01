@@ -69,7 +69,7 @@
           "name": "Worker (Muse)",
           "capabilities": {
             "tools": true,
-            "input": ["text"],
+            "input": ["text", "image"],
             "output": ["text"]
           },
           "body": {
