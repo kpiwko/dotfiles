@@ -25,7 +25,7 @@ def devcluster_env(tmp_path: Path, clean_env: dict[str, str]) -> tuple[dict[str,
     roles = tmp_path / "roles"
     kubeconfig = tmp_path / "kubeconfig"
     home = tmp_path / "home"
-    credentials = home / ".config/opencode/itpc-ca-993e2467de-opencode-vertex.json"
+    credentials = home / ".config/opencode/vertex-credentials.json"
     credentials.parent.mkdir(parents=True)
     credentials.write_text('{"type":"service_account"}\n')
     kubectl_log = tmp_path / "kubectl.log"
@@ -334,22 +334,65 @@ def test_missing_provider_input_blocks_only_gateway_phase(
     assert not any("create secret generic agentgateway-secrets" in command for command in commands)
 
 
-def test_vertex_source_must_be_the_configured_exact_filename(
+def test_vertex_source_accepts_any_readable_filename(
     devcluster_env: tuple[dict[str, str], Path],
 ) -> None:
     env, tmp_path = devcluster_env
-    wrong_source = tmp_path / "other.json"
-    wrong_source.write_text("{}")
+    renamed = tmp_path / "home" / ".config/opencode" / "renamed-vertex.json"
+    renamed.write_text('{"type":"service_account"}\n')
     result = run_script(
         SCRIPT,
         "up",
-        env=env | ai_factory_inputs() | {"GOOGLE_APPLICATION_CREDENTIALS": str(wrong_source)},
+        env=env | ai_factory_inputs() | {"GOOGLE_APPLICATION_CREDENTIALS": str(renamed)},
+    )
+    assert result.returncode == 0, result.stderr
+    secret = next(
+        command for command in kubectl_commands(env) if "agentgateway-secrets" in command
+    )
+    assert f"--from-file=vertex-credentials.json={renamed}" in secret
+
+
+def test_vertex_source_must_be_an_absolute_readable_file(
+    devcluster_env: tuple[dict[str, str], Path],
+) -> None:
+    env, tmp_path = devcluster_env
+
+    relative = run_script(
+        SCRIPT,
+        "up",
+        env=env | ai_factory_inputs() | {"GOOGLE_APPLICATION_CREDENTIALS": "relative.json"},
+    )
+    assert relative.returncode != 0
+    assert "GOOGLE_APPLICATION_CREDENTIALS must be an absolute path" in relative.stderr
+    assert not any(
+        "agentgateway-secrets" in command for command in kubectl_commands(env)
+    )
+
+    missing = tmp_path / "home" / ".config/opencode" / "missing.json"
+    result = run_script(
+        SCRIPT,
+        "up",
+        env=env | ai_factory_inputs() | {"GOOGLE_APPLICATION_CREDENTIALS": str(missing)},
     )
     assert result.returncode != 0
-    assert "configured Vertex credentials source is invalid" in result.stderr
-    assert str(wrong_source) not in result.stderr
-    commands = kubectl_commands(env)
-    assert not any("ai-factory-secrets" in command for command in commands)
+    assert "configured Vertex credentials source is not a readable file" in result.stderr
+    assert str(missing) not in result.stderr
+    assert not any(
+        "agentgateway-secrets" in command for command in kubectl_commands(env)
+    )
+
+
+def test_vertex_source_must_be_set(
+    devcluster_env: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = devcluster_env
+    env = {key: value for key, value in env.items() if key != "GOOGLE_APPLICATION_CREDENTIALS"}
+    result = run_script(SCRIPT, "up", env=env | ai_factory_inputs())
+    assert result.returncode != 0
+    assert "GOOGLE_APPLICATION_CREDENTIALS is not set" in result.stderr
+    assert not any(
+        "agentgateway-secrets" in command for command in kubectl_commands(env)
+    )
 
 
 def test_dotenv_is_fallback_and_shell_value_wins(devcluster_env: tuple[dict[str, str], Path]) -> None:
