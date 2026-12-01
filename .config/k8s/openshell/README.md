@@ -170,7 +170,7 @@ The API is reachable at host `127.0.0.1:17910` through Lima's existing
 `17900-17999` forward; no background `port-forward` daemon or extra LaunchAgent
 is needed, and the existing host gateway on `17670` is untouched.
 
-Caddy fronts it only after an explicit opt-in, in this order:
+Caddy fronts it only after explicit opt-in, in this order:
 
 ```text
 1. dotfiles-caddy-install                      # ordinary Caddy base install
@@ -180,39 +180,13 @@ Caddy fronts it only after an explicit opt-in, in this order:
    dotfiles-caddy-install --refresh-openshell
 ```
 
-The site template is `~/.config/caddy/sites/openshell.caddy.example`. It is
-never installed by a normal run. Activation reads the PKI Secrets through
-`devcluster-kubectl` as the invoking user, validates chain/key/SAN, stages
-restricted credentials in a protected sibling directory under
-`/usr/local/etc/caddy/credentials/`, validates the candidate config against
-those staged paths, then swaps the full credential directory and site into
-place and reloads. The swap is two renames, not a single atomic transaction;
-failed install or reload restores both site and credential bytes from protected
-backups, while Caddy keeps its previous running config. Missing or unreadable
-Secrets and failed validation leave the working config, credentials, and
-running Caddy untouched. Normal reinstalls (including `--clean`/`--reinstall`)
-reuse installed credentials with no cluster access and no implicit rotation;
-`--refresh-openshell` is the explicit rotation path and rolls back credential
-bytes on a failed reload.
-
-The chart uses one shared CA for server and client certificates. The installer
-asserts that the two Secrets agree and stages that CA as both the caller trust
-and the upstream trust; it does not invent a separate issuer. Both hops stay
-mTLS: Caddy requires a verified client certificate from the caller and presents
-its proxy client certificate to the gateway. Do not weaken this (no h2c, no
-skip-verify, no ignored client auth) to make a check pass.
-
-DNS/hostname: Cloudflare DNS-01 issuance needs only the Cloudflare API token and
-the ability to create the `_acme-challenge` TXT record; the host's A/AAAA record
-is not required to obtain a public certificate. A/AAAA (or split-horizon)
-resolution is needed only so clients can reach the Mac running Caddy. Clients
-trust the **public Caddy certificate**, not the internal chart CA. Activation
-does not rewrite existing gateway registrations: in particular the working
-`devcluster-k8s` registration on `https://127.0.0.1:17671` is a separate direct
-mTLS path and must not be overwritten. Earlier host gateway registration
-(`openshell` on `https://localhost:17670`) also stays as-is. The internal CA
-trust rules stay in effect for in-cluster callers; the shared proxy identity is
-an implementation detail, not a license to relax sandbox policies.
+Credential staging, rollback, SAN/chain validation, and trust details live in
+`~/.config/caddy/README.md`. Both hops stay mTLS: Caddy requires a verified
+client certificate from the caller and presents its proxy client certificate to
+the gateway. Clients trust the **public Caddy certificate**, not the internal
+chart CA. Do not overwrite existing gateway registrations such as the
+`devcluster-k8s` entry on `https://127.0.0.1:17671`. Never set
+`allowUnauthenticatedUsers=true` or `enableMtls=false` to make a check pass.
 
 The chart defaults are the intended posture, but vendor documentation is
 ambiguous about whether the gateway's user-facing API is mTLS-only or expects a
