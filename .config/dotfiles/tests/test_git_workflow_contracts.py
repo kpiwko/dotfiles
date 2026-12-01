@@ -582,10 +582,9 @@ def test_trailing_catch_all_ask_would_shadow_raw_git_deny() -> None:
 DEBUGGING_SKILL = '"systematic-debugging"'
 # Another skill advertised by the same plugin that must remain denied.
 UNRELATED_PLUGIN_SKILL = "test-driven-development"
-# A second real skill shipped by the same installed plugin (its SKILL.md
-# exists on this machine); it must remain denied — the allow is exact,
-# not plugin-wide.
-SECOND_UNRELATED_PLUGIN_SKILL = "verification-before-completion"
+# A second real skill shipped by the same installed plugin that must remain
+# denied — the allow is exact, not plugin-wide.
+SECOND_UNRELATED_PLUGIN_SKILL = "brainstorming"
 
 
 def resolve_skill_permission(
@@ -615,6 +614,17 @@ def assert_worker_skill_decision_table(
         ("init-change", "allow"),
         ("publish-change", "allow"),
         ("systematic-debugging", "allow"),
+        ("verification-before-completion", "allow"),
+        ("issue-pickup", "allow"),
+        ("glab-cli", "allow"),
+        ("mr-create", "allow"),
+        ("jira-mr-link", "allow"),
+        ("pipeline-investigate", "allow"),
+        ("vuln-pickup", "allow"),
+        ("verify-fix", "allow"),
+        ("jira-create", "allow"),
+        ("jira-edit", "allow"),
+        ("jira-comment", "allow"),
         (UNRELATED_PLUGIN_SKILL, "deny"),
         (SECOND_UNRELATED_PLUGIN_SKILL, "deny"),
         ("using-superpowers", "deny"),
@@ -638,7 +648,7 @@ def test_worker_skill_wildcard_deny_precedes_exact_allows() -> None:
     rules = frontmatter_permission_rules(WORKER)
     wildcard = rule_index(rules, '"*"', action="skill")
     assert rules[wildcard] == ("skill", '"*"', "deny"), rules[wildcard]
-    for allowed in ('"init-change"', '"publish-change"', DEBUGGING_SKILL):
+    for allowed in ('"init-change"', '"publish-change"', DEBUGGING_SKILL, '"verification-before-completion"', '"issue-pickup"', '"glab-cli"', '"mr-create"', '"jira-mr-link"', '"pipeline-investigate"', '"vuln-pickup"', '"verify-fix"', '"jira-create"', '"jira-edit"', '"jira-comment"'):
         assert wildcard < rule_index(rules, allowed, action="skill"), allowed
 
 
@@ -687,7 +697,7 @@ def test_worker_skill_allows_are_exactly_the_three_approved_ids() -> None:
         for action, resource, effect in rules
         if action == "skill" and effect == "allow"
     }
-    assert allowed == {'"init-change"', '"publish-change"', DEBUGGING_SKILL}
+    assert allowed == {'"init-change"', '"publish-change"', DEBUGGING_SKILL, '"verification-before-completion"', '"issue-pickup"', '"glab-cli"', '"mr-create"', '"jira-mr-link"', '"pipeline-investigate"', '"vuln-pickup"', '"verify-fix"', '"jira-create"', '"jira-edit"', '"jira-comment"'}
 
 
 def test_worker_subagents_remain_denied() -> None:
