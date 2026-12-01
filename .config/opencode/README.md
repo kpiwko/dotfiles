@@ -39,13 +39,6 @@ authenticate with `AGENTGATEWAY_API_KEY`:
   OpenAI-format translation during chained Gemini function calls while
   preserving AgentGateway routing and telemetry.
 
-Vertex is the primary route: `supercoder` targets Claude Opus 5.5, `omnipower`
-targets Gemini 4 Carbon, `architect` targets Gemini 4 Neon, `spade` targets
-Gemini 4 Hydrogen, and `reviewer` targets Claude Sonnet 5.5, each with the
-matching EnMaaS model as a lower-priority backup where one exists. `worker`
-uses the free EnMaaS Muse model, and `illusionist` remains on EnMaaS DeepSeek
-V4.1 Flash.
-
 AgentGateway keeps its SQLite request database on its own PVC. MLflow remains
 the telemetry backend through the existing OpenTelemetry collector and is not
 used for inference. The OpenCode OTel plugin propagates W3C trace context to
