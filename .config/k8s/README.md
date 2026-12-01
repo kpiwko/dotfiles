@@ -62,12 +62,13 @@ are materialized only as the `vertex-credentials.json` Secret key, mounted
 read-only in the AgentGateway Pod, and never committed, printed, or passed as a
 host path to the Pod.
 
-The model aliases are `omnipower`, `architect`, `worker`, `reviewer`, `spade`,
-and `gemini`. Omnipower uses Enmaas Claude Opus 5.5; architect uses Enmaas
-GPT-6.1 Sol with OpenAI Terra fallback; worker uses Enmaas GLM 5.3; reviewer
-uses Enmaas Claude Sonnet 5.5; and spade uses Enmaas GPT-6 Luna with OpenAI
-Luna fallback. Gemini is defined for explicit use through Vertex and is not an
-automatic fallback target.
+The model aliases are `supercoder`, `omnipower`, `architect`, `worker`,
+`reviewer`, `spade`, and `illusionist`. Vertex is the primary route: supercoder
+uses Claude Opus 5.5, omnipower uses Gemini 4 Carbon, architect uses Gemini 4
+Neon, reviewer uses Claude Sonnet 5.5, and spade uses Gemini 4 Hydrogen, each
+with the matching EnMaaS model as a lower-priority backup where one exists.
+Worker uses the free EnMaaS Muse model and illusionist uses EnMaaS DeepSeek
+V4.1 Flash.
 
 ### AgentGateway telemetry and cost attribution
 

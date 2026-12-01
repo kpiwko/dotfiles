@@ -16,6 +16,18 @@
         },
         "rits/deepseek-ai/DeepSeek-V4.1-Flash-1017": {
           "rates": { "input": "0", "output": "0", "cacheRead": "0", "cacheWrite": "0" }
+        },
+        "rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4": {
+          "rates": { "input": "0", "output": "0", "cacheRead": "0", "cacheWrite": "0" }
+        },
+        "gemini-4-carbon": {
+          "rates": { "input": "4.00", "output": "20.00", "cacheRead": "0.20" }
+        },
+        "gemini-4-neon": {
+          "rates": { "input": "3.00", "output": "15.00", "cacheRead": "0.15", "cacheWrite": "3.75" }
+        },
+        "gemini-4-hydrogen": {
+          "rates": { "input": "1.50", "output": "7.50", "cacheRead": "0.075", "cacheWrite": "1.875" }
         }
       }
     },
@@ -38,27 +50,32 @@
     "anthropic": {
       "models": {
         "claude-opus-5-5": {
-          "rates": { "input": "4", "output": "20", "cacheRead": "0.20" }
+          "rates": { "input": "4", "output": "20", "cacheRead": "0.20", "cacheWrite": "5" }
         },
         "rits/zai-org/glm-5-3": {
           "rates": { "input": "0", "output": "0", "cacheRead": "0", "cacheWrite": "0" }
         },
         "claude-sonnet-5-5": {
-          "rates": { "input": "1.50", "output": "7.50", "cacheRead": "0.15" }
+          "rates": { "input": "2", "output": "10", "cacheRead": "0.10", "cacheWrite": "2.50" }
         }
       }
     },
     "vertex": {
       "models": {
-        "gemini-3.8-flash": {
-          "rates": { "input": "0.75", "output": "3.75", "cacheRead": "0.075" }
-        }
-      }
-    },
-    "google": {
-      "models": {
-        "gemini-3.8-flash": {
-          "rates": { "input": "0.75", "output": "3.75", "cacheRead": "0.075" }
+        "gemini-4-carbon": {
+          "rates": { "input": "4.00", "output": "20.00", "cacheRead": "0.20" }
+        },
+        "gemini-4-neon": {
+          "rates": { "input": "3.00", "output": "15.00", "cacheRead": "0.15", "cacheWrite": "3.75" }
+        },
+        "gemini-4-hydrogen": {
+          "rates": { "input": "1.50", "output": "7.50", "cacheRead": "0.075", "cacheWrite": "1.875" }
+        },
+        "claude-opus-5-5": {
+          "rates": { "input": "4", "output": "20", "cacheRead": "0.20", "cacheWrite": "5" }
+        },
+        "claude-sonnet-5-5": {
+          "rates": { "input": "2", "output": "10", "cacheRead": "0.10", "cacheWrite": "2.50" }
         }
       }
     }

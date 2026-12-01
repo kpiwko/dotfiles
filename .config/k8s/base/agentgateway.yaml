@@ -34,6 +34,84 @@ llm:
           metadata:
             name: opencode
   models:
+    # Vertex first-party models are the primary routing targets.
+    - name: vertex-gemini-4-carbon
+      visibility: internal
+      provider: vertex
+      params:
+        model: google/gemini-4-carbon
+        vertexProject: $VERTEX_PROJECT
+        vertexRegion: $VERTEX_LOCATION
+    - name: vertex-gemini-4-neon
+      visibility: internal
+      provider: vertex
+      params:
+        model: google/gemini-4-neon
+        vertexProject: $VERTEX_PROJECT
+        vertexRegion: $VERTEX_LOCATION
+    - name: vertex-gemini-4-hydrogen
+      visibility: internal
+      provider: vertex
+      params:
+        model: google/gemini-4-hydrogen
+        vertexProject: $VERTEX_PROJECT
+        vertexRegion: $VERTEX_LOCATION
+    - name: vertex-claude-opus-5-5
+      visibility: internal
+      provider: vertex
+      params:
+        model: anthropic/claude-opus-5-5
+        vertexProject: $VERTEX_PROJECT
+        vertexRegion: $VERTEX_LOCATION
+    - name: vertex-claude-sonnet-5-5
+      visibility: internal
+      provider: vertex
+      params:
+        model: anthropic/claude-sonnet-5-5
+        vertexProject: $VERTEX_PROJECT
+        vertexRegion: $VERTEX_LOCATION
+    # EnMaaS mirrors the Vertex Gemini models through its OpenAI-compatible API
+    # and serves as the backup path when Vertex is unavailable.
+    - name: enmaas-gemini-4-carbon
+      visibility: internal
+      provider:
+        custom:
+          formats:
+            - type: completions
+      params:
+        model: gemini-4-carbon
+        apiKey: $ENMAAS_KEY
+        baseUrl: $ENMAAS_URL
+    - name: enmaas-gemini-4-neon
+      visibility: internal
+      provider:
+        custom:
+          formats:
+            - type: completions
+      params:
+        model: gemini-4-neon
+        apiKey: $ENMAAS_KEY
+        baseUrl: $ENMAAS_URL
+    - name: enmaas-gemini-4-hydrogen
+      visibility: internal
+      provider:
+        custom:
+          formats:
+            - type: completions
+      params:
+        model: gemini-4-hydrogen
+        apiKey: $ENMAAS_KEY
+        baseUrl: $ENMAAS_URL
+    - name: enmaas-muse
+      visibility: internal
+      provider:
+        custom:
+          formats:
+            - type: completions
+      params:
+        model: rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4
+        apiKey: $ENMAAS_KEY
+        baseUrl: $ENMAAS_URL
     - name: enmaas-opus-5-5
       visibility: internal
       provider: anthropic
@@ -48,6 +126,7 @@ llm:
         model: claude-sonnet-5-5
         apiKey: $ENMAAS_KEY
         baseUrl: $ENMAAS_URL
+    # Retained internal models for explicit manual use.
     - name: enmaas-gpt-6-1-sol
       visibility: internal
       provider:
@@ -99,33 +178,36 @@ llm:
         model: rits/deepseek-ai/DeepSeek-V4.1-Flash-1017
         apiKey: $ENMAAS_KEY
         baseUrl: $ENMAAS_URL
-    - name: gemini
-      visibility: public
-      provider: vertex
-      params:
-        model: gemini-3.8-flash
-        vertexProject: $VERTEX_PROJECT
-        vertexRegion: $VERTEX_LOCATION
   virtualModels:
+    - name: supercoder
+      routing:
+        failover:
+          targets:
+            - model: vertex-claude-opus-5-5
+              priority: 0
+            - model: enmaas-opus-5-5
+              priority: 1
     - name: omnipower
       routing:
         failover:
           targets:
-            - model: enmaas-opus-5-5
+            - model: vertex-gemini-4-carbon
               priority: 0
+            - model: enmaas-gemini-4-carbon
+              priority: 1
     - name: architect
       routing:
         failover:
           targets:
-            - model: enmaas-gpt-6-1-sol
+            - model: vertex-gemini-4-neon
               priority: 0
-            - model: openai-gpt-5-6-terra
+            - model: enmaas-gemini-4-neon
               priority: 1
     - name: worker
       routing:
         failover:
           targets:
-            - model: enmaas-glm-5-3
+            - model: enmaas-muse
               priority: 0
     - name: illusionist
       routing:
@@ -137,13 +219,15 @@ llm:
       routing:
         failover:
           targets:
-            - model: enmaas-sonnet-5-5
+            - model: vertex-claude-sonnet-5-5
               priority: 0
+            - model: enmaas-sonnet-5-5
+              priority: 1
     - name: spade
       routing:
         failover:
           targets:
-            - model: enmaas-gpt-6-luna
+            - model: vertex-gemini-4-hydrogen
               priority: 0
-            - model: openai-gpt-5-6-luna
+            - model: enmaas-gemini-4-hydrogen
               priority: 1

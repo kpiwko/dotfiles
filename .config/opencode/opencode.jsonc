@@ -64,61 +64,9 @@
         "apiKey": "{env:AGENTGATEWAY_API_KEY}"
       },
       "models": {
-        "omnipower": {
-          "modelID": "omnipower",
-          "name": "Omnipower (Claude Opus 5.5)",
-          "capabilities": {
-            "tools": true,
-            "input": ["text", "image"],
-            "output": ["text"]
-          },
-          "limit": {
-            "context": 350000,
-            "output": 64000
-          }
-        },
-        "architect": {
-          "modelID": "architect",
-          "name": "Architect (GPT-6.1 Sol)",
-          "package": "@opencode/ai/providers/openai-compatible/responses",
-          "settings": {
-            "reasoningEffort": "medium"
-          },
-          "variants": [
-            {
-              "id": "low",
-              "settings": {"reasoningEffort": "low"}
-            },
-            {
-              "id": "medium",
-              "settings": {"reasoningEffort": "medium"}
-            },
-            {
-              "id": "high",
-              "settings": {"reasoningEffort": "high"}
-            },
-            {
-              "id": "xhigh",
-              "settings": {"reasoningEffort": "xhigh"}
-            }
-          ],
-          "capabilities": {
-            "tools": true,
-            "input": ["text", "image"],
-            "output": ["text"],
-            "reasoning": {
-              "supported": true,
-              "effort": ["low", "medium", "high", "xhigh"]
-            }
-          },
-          "limit": {
-            "context": 350000,
-            "output": 32000
-          }
-        },
         "worker": {
           "modelID": "worker",
-          "name": "Worker (GLM 5.3)",
+          "name": "Worker (Muse)",
           "capabilities": {
             "tools": true,
             "input": ["text"],
@@ -158,25 +106,17 @@
             "output": 16000
           }
         },
-        "spade": {
-          "modelID": "spade",
-          "name": "Spade (GPT-6 Luna)",
-          "package": "@opencode/ai/providers/openai-compatible/responses",
-          "settings": {
-            "reasoningEffort": "medium"
-          },
+        "supercoder": {
+          "modelID": "supercoder",
+          "name": "Supercoder (Claude Opus 5.5)",
           "capabilities": {
             "tools": true,
             "input": ["text", "image"],
-            "output": ["text"],
-            "reasoning": {
-              "supported": true,
-              "effort": ["low", "medium", "high"]
-            }
+            "output": ["text"]
           },
           "limit": {
-            "context": 250000,
-            "output": 32000
+            "context": 350000,
+            "output": 64000
           }
         }
       }
@@ -192,9 +132,35 @@
         "Authorization": "Bearer {env:AGENTGATEWAY_API_KEY}"
       },
       "models": {
-        "gemini": {
-          "modelID": "gemini",
-          "name": "Gemini 3.8 Flash (Vertex via AgentGateway)",
+        "omnipower": {
+          "modelID": "omnipower",
+          "name": "Omnipower (Gemini 4 Carbon)",
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image"],
+            "output": ["text"]
+          },
+          "limit": {
+            "context": 350000,
+            "output": 64000
+          }
+        },
+        "architect": {
+          "modelID": "architect",
+          "name": "Architect (Gemini 4 Neon)",
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image"],
+            "output": ["text"]
+          },
+          "limit": {
+            "context": 350000,
+            "output": 32000
+          }
+        },
+        "spade": {
+          "modelID": "spade",
+          "name": "Spade (Gemini 4 Hydrogen)",
           "capabilities": {
             "tools": true,
             "input": ["text", "image"],
@@ -202,12 +168,12 @@
           },
           "limit": {
             "context": 250000,
-            "output": 16000
+            "output": 32000
           }
         }
       }
     }
   },
   "default_agent": "orchestrator",
-  "model": "agentgateway/architect"
+  "model": "agentgateway-gemini/architect"
 }
