@@ -13,6 +13,9 @@ permissions:
   - action: subagent
     resource: "*"
     effect: deny
+  - action: skill
+    resource: "*"
+    effect: deny
   - action: "Atlassian_*"
     resource: "*"
     effect: deny

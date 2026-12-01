@@ -1,7 +1,7 @@
 ---
 description: Primary cloud implementation specialist using AgentGateway for coding, tests, refactors, docs, configuration, builds, and execution of orchestrator-owned plans.
 mode: subagent
-model: agentgateway/illusionist
+model: agentgateway/worker
 steps: 40
 permissions:
   - action: shell
@@ -77,7 +77,16 @@ permissions:
     resource: "glab auth status*"
     effect: allow
   - action: shell
+    resource: "glab ci *"
+    effect: allow
+  - action: shell
+    resource: "glab label list*"
+    effect: allow
+  - action: shell
     resource: "glab mr list*"
+    effect: allow
+  - action: shell
+    resource: "glab mr note*"
     effect: allow
   - action: shell
     resource: "glab repo view*"
@@ -113,6 +122,12 @@ permissions:
     resource: "just*"
     effect: allow
   - action: shell
+    resource: "jira-view*"
+    effect: allow
+  - action: shell
+    resource: "jira-mr-link*"
+    effect: allow
+  - action: shell
     resource: "ls*"
     effect: allow
   - action: shell
@@ -141,6 +156,15 @@ permissions:
     effect: allow
   - action: shell
     resource: "tox*"
+    effect: allow
+  - action: shell
+    resource: "uv run *"
+    effect: allow
+  - action: shell
+    resource: "uv sync*"
+    effect: allow
+  - action: shell
+    resource: ".venv/bin/*"
     effect: allow
   - action: shell
     resource: "rm -rf*"
@@ -174,6 +198,9 @@ permissions:
     effect: allow
   - action: shell
     resource: "sandbox-git symbolic-ref*"
+    effect: allow
+  - action: shell
+    resource: "sandbox-git worktree *"
     effect: allow
   - action: shell
     resource: "sandbox-git merge-base*"
@@ -307,6 +334,39 @@ permissions:
   - action: skill
     resource: "systematic-debugging"
     effect: allow
+  - action: skill
+    resource: "verification-before-completion"
+    effect: allow
+  - action: skill
+    resource: "issue-pickup"
+    effect: allow
+  - action: skill
+    resource: "glab-cli"
+    effect: allow
+  - action: skill
+    resource: "mr-create"
+    effect: allow
+  - action: skill
+    resource: "jira-mr-link"
+    effect: allow
+  - action: skill
+    resource: "pipeline-investigate"
+    effect: allow
+  - action: skill
+    resource: "vuln-pickup"
+    effect: allow
+  - action: skill
+    resource: "verify-fix"
+    effect: allow
+  - action: skill
+    resource: "jira-create"
+    effect: allow
+  - action: skill
+    resource: "jira-edit"
+    effect: allow
+  - action: skill
+    resource: "jira-comment"
+    effect: allow
   - action: subagent
     resource: "*"
     effect: deny
@@ -355,12 +415,16 @@ within the assignment's scope, stop and report the bounded evidence, the
 candidate causes, and the blocker instead of guessing a fix.
 
 Skill cross-references in these instructions never expand the permission
-list above: the allowed skills are exactly `init-change`,
-`publish-change`, and `systematic-debugging`. When a needed skill or
-subagent step is denied or not exposed in this session, return it as a
-blocker with the observed outcome instead of retrying the step, and do not
-claim the skill is unavailable globally — a local denial or hidden skill
-listing is not evidence about other environments.
+list above: the allowed skills are exactly the ones granted by the `skill`
+permissions in the frontmatter — `init-change`, `publish-change`,
+`systematic-debugging`, `verification-before-completion`, and the
+local skills `issue-pickup`, `glab-cli`, `mr-create`, `jira-mr-link`,
+`pipeline-investigate`, `vuln-pickup`, `verify-fix`, `jira-create`,
+`jira-edit`, `jira-comment`. When a needed skill or subagent step is denied or
+not exposed in this session, return it as a blocker with the observed outcome
+instead of retrying the step, and do not claim the skill is unavailable
+globally — a local denial or hidden skill listing is not evidence about other
+environments.
 
 If repository state contradicts the assignment, a required design/product
 decision is missing, remote relationships remain ambiguous, or the supplied

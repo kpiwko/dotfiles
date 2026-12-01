@@ -153,18 +153,6 @@ permissions:
     effect: allow
   - action: skill
     resource: "*"
-    effect: deny
-  - action: skill
-    resource: "init-change"
-    effect: allow
-  - action: skill
-    resource: "publish-change"
-    effect: allow
-  - action: skill
-    resource: "systematic-debugging"
-    effect: allow
-  - action: skill
-    resource: "verification-before-completion"
     effect: allow
   - action: subagent
     resource: "*"
