@@ -141,7 +141,18 @@ def test_agentgateway_config_uses_expected_models_and_secret_boundary() -> None:
         and "model: rits/deepseek-ai/DeepSeek-V4.1-Flash-1017" in block
         for block in completions_blocks
     )
-    assert "finalTransformation:" not in config
+    # Vertex Gemini models carry finalTransformation workaround; no other model should.
+    for gemini_model in (
+        "vertex-gemini-4-carbon",
+        "vertex-gemini-4-neon",
+        "vertex-gemini-4-hydrogen",
+    ):
+        block = next(b for b in completions_blocks if b.startswith(gemini_model))
+        assert "finalTransformation:" in block, gemini_model
+        assert "llmRequest.contents" in block
+        assert "coalesce(" in block
+        assert "functionCall" in block
+    assert config.count("finalTransformation:") == 3
     assert "model: anthropic/claude-opus-5-5" in config
     assert "model: anthropic/claude-sonnet-5-5" in config
     assert "model: google/gemini-4-neon" in config

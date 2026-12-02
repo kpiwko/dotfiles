@@ -66,6 +66,10 @@ Model aliases and their provider/failover targets are defined in
 `base/agentgateway.yaml`. The OpenCode client bindings are documented in
 `~/.config/opencode/README.md`.
 
+### AgentGateway Vertex Gemini trailing-model-turn workaround
+
+The three `vertex-gemini-4-*` models define a `finalTransformation` on `contents` that appends a `{"role": "user", "parts": [{"text": "Continue."}]}` turn when the conversation ends on a `model` turn without a `functionCall`. This works around OpenCode v2.4.3's `steps:` cap prefill (`anomalyco/opencode#56250`), which can leave a trailing assistant prefill that Vertex rejects. The expression is guarded by `coalesce(..., llmRequest.contents)` (falls back to the original contents on evaluation failure) and a `functionCall` check (avoids breaking tool-call turns). Remove this workaround once upstream OpenCode fixes the trailing-model-turn handling.
+
 ### AgentGateway telemetry and cost attribution
 
 AgentGateway exports resolved provider, upstream model, token usage, and
