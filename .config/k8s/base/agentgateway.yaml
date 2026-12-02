@@ -38,6 +38,18 @@ llm:
     - name: vertex-gemini-4-carbon
       visibility: internal
       provider: vertex
+      finalTransformation:
+        contents: >-
+          coalesce(
+            llmRequest.contents.with(c,
+              size(c) > 0 &&
+              default(c[size(c) - 1].role, "") == "model" &&
+              !default(c[size(c) - 1].parts, []).exists(p, has(p.functionCall))
+                ? c + [{"role": "user", "parts": [{"text": "Continue."}]}]
+                : c
+            ),
+            llmRequest.contents
+          )
       params:
         model: google/gemini-4-carbon
         vertexProject: $VERTEX_PROJECT
@@ -45,6 +57,18 @@ llm:
     - name: vertex-gemini-4-neon
       visibility: internal
       provider: vertex
+      finalTransformation:
+        contents: >-
+          coalesce(
+            llmRequest.contents.with(c,
+              size(c) > 0 &&
+              default(c[size(c) - 1].role, "") == "model" &&
+              !default(c[size(c) - 1].parts, []).exists(p, has(p.functionCall))
+                ? c + [{"role": "user", "parts": [{"text": "Continue."}]}]
+                : c
+            ),
+            llmRequest.contents
+          )
       params:
         model: google/gemini-4-neon
         vertexProject: $VERTEX_PROJECT
@@ -52,6 +76,18 @@ llm:
     - name: vertex-gemini-4-hydrogen
       visibility: internal
       provider: vertex
+      finalTransformation:
+        contents: >-
+          coalesce(
+            llmRequest.contents.with(c,
+              size(c) > 0 &&
+              default(c[size(c) - 1].role, "") == "model" &&
+              !default(c[size(c) - 1].parts, []).exists(p, has(p.functionCall))
+                ? c + [{"role": "user", "parts": [{"text": "Continue."}]}]
+                : c
+            ),
+            llmRequest.contents
+          )
       params:
         model: google/gemini-4-hydrogen
         vertexProject: $VERTEX_PROJECT
