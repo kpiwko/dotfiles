@@ -537,14 +537,21 @@ class ExpectationGate:
 
 
 def git_base() -> list[str]:
-    home = Path.home()
-    cwd = Path.cwd()
+    home = Path.home().resolve()
+    cwd = Path.cwd().resolve()
     dotfiles = home / ".dotfiles"
 
-    if cwd == home or cwd == dotfiles:
+    if cwd == dotfiles:
         if not dotfiles.is_dir():
             fail(f"dotfiles repository '{dotfiles}' does not exist")
         return ["git", f"--git-dir={dotfiles}", f"--work-tree={home}"]
+
+    if cwd == home:
+        if (cwd / ".git").exists():
+            return ["git"]
+        if dotfiles.is_dir():
+            return ["git", f"--git-dir={dotfiles}", f"--work-tree={home}"]
+        return ["git"]
 
     if cwd.is_relative_to(home):
         candidate = cwd
@@ -554,8 +561,112 @@ def git_base() -> list[str]:
             candidate = candidate.parent
         if dotfiles.is_dir():
             return ["git", f"--git-dir={dotfiles}", f"--work-tree={home}"]
+        return ["git"]
 
     return ["git"]
+
+
+def is_dotfiles_repo(git: list[str]) -> bool:
+    dotfiles = (Path.home().resolve() / ".dotfiles").resolve()
+    for arg in git:
+        if arg.startswith("--git-dir="):
+            val = arg.split("=", 1)[1]
+            try:
+                if Path(val).resolve() == dotfiles:
+                    return True
+            except Exception:
+                pass
+    common = git_output(git, "rev-parse", "--git-common-dir")
+    if not common:
+        return False
+    p = Path(common)
+    if not p.is_absolute():
+        p = Path.cwd() / p
+    try:
+        return p.resolve() == dotfiles
+    except Exception:
+        return False
+
+
+def worktree_root_base() -> Path:
+    val = os.environ.get("SANDBOX_GIT_WORKTREE_ROOT")
+    if val is not None:
+        if not val.strip():
+            fail("SANDBOX_GIT_WORKTREE_ROOT must not be empty")
+        if not (val.startswith("/") or val.startswith("~")):
+            fail("SANDBOX_GIT_WORKTREE_ROOT must be absolute")
+        return Path(val).expanduser().resolve()
+    return (Path.home().resolve() / "devel" / ".worktrees").resolve()
+
+
+def slugify_branch(branch: str) -> str:
+    if not validate_branch_name(branch):
+        fail(f"invalid branch name '{branch}'")
+    s = branch.replace("/", "-")
+    s = re.sub(r"[^A-Za-z0-9._-]", "-", s)
+    s = s.strip(".-")
+    if not s or s in (".", ".."):
+        fail(f"invalid branch slug for '{branch}'")
+    return s
+
+
+def resolve_primary_repo_root(git: list[str]) -> Path:
+    common = git_output(git, "rev-parse", "--git-common-dir")
+    if not common:
+        return Path.cwd().resolve()
+    p = Path(common)
+    if not p.is_absolute():
+        p = Path.cwd() / p
+    p = p.resolve()
+    if p.name == ".git":
+        return p.parent
+    return p
+
+
+def assert_confined_worktree_path(target: Path, wt_base: Path) -> Path:
+    wt_resolved = wt_base.resolve()
+    # Follow symlinks on existing ancestors
+    try:
+        resolved = target.resolve()
+    except Exception:
+        # Fallback: resolve as much as possible
+        resolved = (target.parent.resolve() / target.name) if target.parent.exists() else Path(str(target)).resolve()
+    if resolved == wt_resolved or not resolved.is_relative_to(wt_resolved):
+        fail(f"refusing worktree path outside allowed worktree root {wt_resolved}: {resolved}")
+    return resolved
+
+
+def compute_worktree_path(git: list[str], branch: str) -> Path:
+    devel_root = (Path.home().resolve() / "devel").resolve()
+    wt_base = worktree_root_base()
+    primary = resolve_primary_repo_root(git)
+    slug = slugify_branch(branch)
+    if primary.is_relative_to(devel_root):
+        tgt = wt_base / primary.relative_to(devel_root) / slug
+    else:
+        tgt = wt_base / primary.name / slug
+    return assert_confined_worktree_path(tgt, wt_base)
+
+
+def local_default_branch(git: list[str], remote: str = "origin") -> str | None:
+    ref = git_output(git, "symbolic-ref", "--quiet", "--short", f"refs/remotes/{remote}/HEAD")
+    prefix = f"{remote}/"
+    if ref.startswith(prefix):
+        return ref.removeprefix(prefix)
+    return None
+
+
+def resolve_offline_start_point(git: list[str], base: str | None, remote: str, explicit_remote: bool) -> str:
+    if base is None:
+        base = local_default_branch(git, remote)
+        if not base:
+            fail(f"cannot determine default branch for remote '{remote}'")
+    if git_output(git, "rev-parse", "--verify", "--quiet", f"{remote}/{base}^{{commit}}"):
+        return f"{remote}/{base}"
+    if not explicit_remote and git_output(git, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"):
+        return base
+    fail(f"cannot resolve offline start point for '{base}'")
+    return ""
 
 
 def git_output(git: list[str], *args: str) -> str:
@@ -789,12 +900,24 @@ def validate_push(git: list[str], args: list[str]) -> tuple[bool, str]:
 
 
 def start_branch(git: list[str], args: list[str]) -> None:
+    no_fetch = False
+    if args and args[0] == "--no-fetch":
+        no_fetch = True
+        args = args[1:]
     if not 1 <= len(args) <= 3:
-        fail("usage: sandbox-git start-branch <branch> [base] [remote]")
+        fail("usage: sandbox-git start-branch [--no-fetch] <branch> [base] [remote]")
 
     ensure_repo(git)
     branch = normalize_branch(args[0])
     remote = args[2] if len(args) >= 3 else "origin"
+    explicit_remote = len(args) >= 3
+    if no_fetch:
+        base_arg = args[1] if len(args) >= 2 else None
+        if is_protected(branch, local_default_branch(git, remote)):
+            fail(f"refusing to create protected/significant branch '{branch}'")
+        start_point = resolve_offline_start_point(git, base_arg, remote, explicit_remote)
+        run_git(git, "switch", "--no-track", "-c", branch, start_point)
+        return
     base = args[1] if len(args) >= 2 else default_branch(git, remote)
 
     if not base:
@@ -804,6 +927,113 @@ def start_branch(git: list[str], args: list[str]) -> None:
 
     run_git(git, "fetch", remote, base)
     run_git(git, "switch", "--no-track", "-c", branch, f"{remote}/{base}")
+
+
+def start_worktree(git: list[str], args: list[str]) -> None:
+    no_fetch = False
+    if args and args[0] == "--no-fetch":
+        no_fetch = True
+        args = args[1:]
+    if not 1 <= len(args) <= 3:
+        fail("usage: sandbox-git start-worktree [--no-fetch] <branch> [base] [remote]")
+    branch = args[0]
+    home = Path.home().resolve()
+    dotfiles = home / ".dotfiles"
+    cwd = Path.cwd().resolve()
+    if is_dotfiles_repo(git):
+        if cwd in (home, dotfiles):
+            fail("refusing linked worktree against ~/.dotfiles; use start-branch instead")
+        fail("not a Git repository; run inside the target nested repository")
+    ensure_repo(git)
+    if not validate_branch_name(branch):
+        fail(f"invalid branch name '{branch}'")
+    remote = args[2] if len(args) >= 3 else "origin"
+    explicit_remote = len(args) >= 3
+    protected_default = local_default_branch(git, remote) if no_fetch else default_branch(git, remote)
+    if is_protected(branch, protected_default):
+        fail(f"refusing to create protected/significant branch '{branch}'")
+    target = compute_worktree_path(git, branch)
+    if target.exists():
+        fail(f"worktree target already exists: {target}")
+    base_arg = args[1] if len(args) >= 2 else None
+    if no_fetch:
+        start_point = resolve_offline_start_point(git, base_arg, remote, explicit_remote)
+    else:
+        if base_arg is None:
+            base_arg = default_branch(git, remote)
+            if not base_arg:
+                fail(f"cannot determine default branch for remote '{remote}'")
+        run_git(git, "fetch", remote, base_arg)
+        start_point = f"{remote}/{base_arg}"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    run_git(git, "worktree", "add", "--no-track", "-b", branch, str(target), start_point)
+    print(target)
+
+
+def guard_worktree_command(git: list[str], args: list[str]) -> None:
+    # Find first non-option subcommand token
+    sub = None
+    sub_idx = -1
+    for i, a in enumerate(args):
+        if a == "--":
+            break
+        if not a.startswith("-"):
+            sub = a
+            sub_idx = i
+            break
+    if sub is None or sub in {"list", "-h", "--help"}:
+        return
+    if sub in {"add", "remove", "prune", "move", "lock", "unlock", "repair"}:
+        if is_dotfiles_repo(git):
+            fail("refusing mutating worktree operation against ~/.dotfiles")
+    if sub == "add":
+        # Parse options
+        opts_with_val = {"-b", "-B", "--reason"}
+        dest = None
+        branch_opt = None
+        detach = False
+        # Collect positionals after sub
+        # Parse sequentially
+        j = sub_idx + 1
+        positionals: list[str] = []
+        while j < len(args):
+            a = args[j]
+            if a == "--":
+                positionals.extend(args[j + 1 :])
+                break
+            if a.startswith("-"):
+                if a in ("-f", "--force"):
+                    fail("refusing forced worktree add")
+                if a in ("--detach", "-d"):
+                    detach = True
+                if a.startswith("--") and "=" in a:
+                    opt, val = a.split("=", 1)
+                    if opt in ("--force",):
+                        fail("refusing forced worktree add")
+                    if opt in opts_with_val:
+                        if opt in ("-b", "-B"):
+                            branch_opt = val
+                    # combined like --reason=val handled
+                elif a in opts_with_val:
+                    if j + 1 < len(args):
+                        if a in ("-b", "-B"):
+                            branch_opt = args[j + 1]
+                        j += 1
+                j += 1
+                continue
+            else:
+                positionals.append(a)
+                j += 1
+        if positionals:
+            dest = positionals[0]
+        if dest:
+            assert_confined_worktree_path(Path(dest), worktree_root_base())
+        to_check = branch_opt
+        if not to_check and not detach and len(positionals) >= 2:
+            to_check = positionals[1]
+        if to_check:
+            if is_protected(to_check, local_default_branch(git)):
+                fail(f"refusing to create protected/significant branch '{to_check}'")
 
 
 def sync_base(git: list[str], args: list[str]) -> None:
@@ -865,6 +1095,7 @@ Usage:
               [--expect-destination REMOTE:refs/heads/NAME --expect-push-url URL]
               [--check-only] publish [remote]
   sandbox-git [same expectation prefix] push [REMOTE [HEAD:refs/heads/NAME]]
+  sandbox-git start-worktree [--no-fetch] <branch> [base] [remote]
   sandbox-git <git-subcommand> [args...]
 
 Repository selection (from the current working directory):
@@ -876,10 +1107,15 @@ Repository selection (from the current working directory):
     above it), commands use that project repository's normal Git layout.
 
 Subcommands:
-  start-branch <branch> [base] [remote]
+  start-branch [--no-fetch] <branch> [base] [remote]
       Fetch the base ref from the remote (default: origin) and create a
       new non-tracking local branch from it. Default base: the remote's
       default branch. Refuses protected/significant branch names.
+      With --no-fetch, use only local refs with zero network calls.
+  start-worktree [--no-fetch] <branch> [base] [remote]
+      Create a linked worktree under SANDBOX_GIT_WORKTREE_ROOT (default
+      ~/devel/.worktrees) with path confinement; refuses protected
+      branches and linked worktrees against ~/.dotfiles.
   sync-base [base] [remote]
       Fetch the base ref and rebase the current, non-protected branch
       onto it. Default base: the remote's default branch.
@@ -909,6 +1145,11 @@ Opt-in publication expectation gate (prefix options):
   these flags is not approval, and unguarded legacy invocation remains
   possible; a residual time-of-check/time-of-use window between the
   final comparison and exec remains.
+
+Worktree path confinement:
+  Worktree destinations are confined under SANDBOX_GIT_WORKTREE_ROOT
+  (default ~/devel/.worktrees); symlink escapes are rejected and
+  mutating worktree operations against ~/.dotfiles are refused.
 
 Approvals versus wrapper guards:
   This wrapper only refuses unsafe branch targets (protected/significant
@@ -1153,6 +1394,14 @@ def main() -> None:
             gate.check(git, "before guards")
             guard_resolved_destination(git, args[0] if args else "origin", gate.last_destination)
         publish(git, args[0] if args else "origin", gate)
+        return
+
+    if subcommand == "worktree":
+        guard_worktree_command(git, args)
+        os.execvp(git[0], [*git, subcommand, *args])
+
+    if subcommand == "start-worktree":
+        start_worktree(git, args)
         return
 
     if subcommand == "push":

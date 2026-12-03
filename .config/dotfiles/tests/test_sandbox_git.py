@@ -1762,3 +1762,219 @@ def test_guarded_case_sensitive_remote_subsection_widening_rejects(
     assert "guarded push refuses remote.MyFork" in check_result.stderr
     calls2 = read_sentinel(sentinel2)
     assert not any("push" in c for c in calls2), calls2
+
+
+# --- Task 2b: worktree/OpenShell offline tests ---
+
+def _init_project_repo(base: Path, name: str, env: dict[str,str]) -> tuple[Path, Path]:
+    repo = base / name
+    repo.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git","init",str(repo)], check=True, capture_output=True)
+    subprocess.run(["git","-C",str(repo),"config","user.email","test@example.com"], check=True)
+    subprocess.run(["git","-C",str(repo),"config","user.name","Test"], check=True)
+    (repo/"file.txt").write_text("init\n")
+    subprocess.run(["git","-C",str(repo),"add","."], check=True)
+    subprocess.run(["git","-C",str(repo),"commit","-m","init"], check=True, capture_output=True)
+    subprocess.run(["git","-C",str(repo),"branch","-M","main"], check=True)
+    remote = base / f"{name}.git"
+    subprocess.run(["git","init","--bare",str(remote)], check=True, capture_output=True)
+    subprocess.run(["git","-C",str(repo),"remote","add","origin",str(remote)], check=True)
+    subprocess.run(["git","-C",str(repo),"push","-u","origin","main"], check=True, capture_output=True)
+    subprocess.run(["git","-C",str(repo),"config","user.email","test@example.com"], check=True)
+    return repo, remote
+
+@pytest.mark.binary("sandbox-git")
+def test_git_base_handles_openshell_home_without_dotfiles_dir(tmp_path: Path):
+    home = tmp_path / "sandbox"
+    home.mkdir()
+    env = os.environ.copy(); env["HOME"]=str(home)
+    # Case A: git repo in HOME
+    subprocess.run(["git","init",str(home)], check=True, capture_output=True)
+    subprocess.run(["git","-C",str(home),"config","user.email","t@e.com"], check=True)
+    subprocess.run(["git","-C",str(home),"config","user.name","T"], check=True)
+    (home/"a.txt").write_text("x\n")
+    subprocess.run(["git","-C",str(home),"add","."], check=True)
+    subprocess.run(["git","-C",str(home),"commit","-m","init"], check=True, capture_output=True)
+    r = sandbox_git_at(home, env, "rev-parse","--show-toplevel")
+    assert r.returncode==0
+    assert Path(r.stdout.strip()).resolve()==home.resolve()
+    # Case B: empty HOME (no .git, no .dotfiles)
+    shutil.rmtree(home / ".git")
+    r2 = sandbox_git_at(home, env, "status")
+    assert r2.returncode!=0
+    assert "not a git repository" in (r2.stderr+r2.stdout).lower()
+    assert "dotfiles repository" not in r2.stderr
+
+@pytest.mark.binary("sandbox-git")
+def test_git_base_detects_linked_worktree_and_nested_subdir(tmp_path: Path):
+    home,_,env = init_repo(tmp_path)
+    repo, _ = _init_project_repo(home/"devel", "app", env)
+    wt_base = home/"devel"/".worktrees"
+    # create worktree
+    r = sandbox_git_at(repo, env, "start-worktree","feat-a","main","origin")
+    assert r.returncode==0, r.stderr
+    wt = Path(r.stdout.strip().splitlines()[-1])
+    sub = wt / "sub"; sub.mkdir()
+    for cwd in (wt, sub):
+        rr = sandbox_git_at(cwd, env, "rev-parse","--show-toplevel")
+        assert rr.returncode==0
+        assert Path(rr.stdout.strip()).resolve()==wt.resolve()
+
+@pytest.mark.binary("sandbox-git")
+def test_start_worktree_creates_canonical_path_for_devel_and_nested_workspace_repos(tmp_path: Path):
+    home,_,env = init_repo(tmp_path)
+    for proj in ("project-a","project-b"):
+        dep,_ = _init_project_repo(home/"devel"/proj, "dep", env)
+        r = sandbox_git_at(dep, env, "start-worktree","feat/login","main","origin")
+        assert r.returncode==0, r.stderr
+        target = Path(r.stdout.strip().splitlines()[-1])
+        expected = home/"devel"/".worktrees"/proj/"dep"/"feat-login"
+        assert target.resolve()==expected.resolve()
+        assert target.exists()
+        # branch with no upstream
+        br = subprocess.run(["git","-C",str(target),"branch","--show-current"], capture_output=True, text=True, check=True)
+        assert br.stdout.strip()=="feat/login"
+        up = subprocess.run(["git","-C",str(target),"rev-parse","--abbrev-ref","--symbolic-full-name","@{upstream}"], capture_output=True, text=True)
+        assert up.returncode!=0 or not up.stdout.strip()
+        # primary untouched
+        cur = subprocess.run(["git","-C",str(dep),"branch","--show-current"], capture_output=True, text=True, check=True)
+        assert cur.stdout.strip()=="main"
+
+@pytest.mark.binary("sandbox-git")
+def test_start_worktree_fallback_path_outside_devel_and_env_override(tmp_path: Path):
+    home,_,env = init_repo(tmp_path)
+    repo,_ = _init_project_repo(tmp_path/"external","tool", env)
+    custom = tmp_path/"custom-wt"
+    env2 = env.copy(); env2["SANDBOX_GIT_WORKTREE_ROOT"]=str(custom)
+    r = sandbox_git_at(repo, env2, "start-worktree","feat/x","main","origin")
+    assert r.returncode==0, r.stderr
+    tgt = Path(r.stdout.strip().splitlines()[-1])
+    assert tgt.resolve()==(custom/"tool"/"feat-x").resolve()
+
+@pytest.mark.binary("sandbox-git")
+def test_start_worktree_refuses_dotfiles_and_non_git_workspace_parent(tmp_path: Path):
+    home,_,env = init_repo(tmp_path)
+    r = sandbox_git_at(home, env, "start-worktree","feat/wt","main","origin")
+    assert r.returncode==1
+    assert "refusing linked worktree against ~/.dotfiles" in r.stderr
+    assert "start-branch" in r.stderr
+    proj = home/"devel"/"project"; proj.mkdir(parents=True)
+    dep,_ = _init_project_repo(proj,"dep", env)
+    r2 = sandbox_git_at(proj, env, "start-worktree","feat/wt2","main","origin")
+    assert r2.returncode==1
+    assert "not a Git repository" in r2.stderr
+
+@pytest.mark.binary("sandbox-git")
+def test_start_worktree_refuses_protected_branch_and_existing_target_and_traversal(tmp_path: Path):
+    home,_,env = init_repo(tmp_path)
+    repo,_ = _init_project_repo(home/"devel","app2", env)
+    r = sandbox_git_at(repo, env, "start-worktree","main","main","origin")
+    assert r.returncode==1
+    assert "refusing to create protected/significant branch" in r.stderr
+    r2 = sandbox_git_at(repo, env, "start-worktree","../escape","main","origin")
+    assert r2.returncode==1
+    r3 = sandbox_git_at(repo, env, "start-worktree","feat/dup","main","origin")
+    assert r3.returncode==0, r3.stderr
+    r4 = sandbox_git_at(repo, env, "start-worktree","feat/dup","main","origin")
+    assert r4.returncode==1
+
+@pytest.mark.binary("sandbox-git")
+def test_start_branch_and_start_worktree_no_fetch_run_zero_network_git_calls(tmp_path: Path):
+    home,_,env = init_repo(tmp_path)
+    repo,_ = _init_project_repo(home/"devel","app3", env)
+    sentinel=tmp_path/"calls.log"
+    rec=make_recording_git(sentinel, shutil.which("git") or "git")
+    envr=env_with_git_shim(env, rec)
+    r = sandbox_git_at(repo, envr, "start-branch","--no-fetch","feat/offline","main")
+    assert r.returncode==0, r.stderr
+    calls=read_sentinel(sentinel)
+    assert not any("fetch" in c for c in calls)
+    assert not any("remote" in c and "show" in c for c in calls)
+    sentinel2=tmp_path/"calls2.log"
+    rec2=make_recording_git(sentinel2, shutil.which("git") or "git")
+    envr2=env_with_git_shim(env, rec2)
+    r2 = sandbox_git_at(repo, envr2, "start-worktree","--no-fetch","feat/offline-wt","main")
+    assert r2.returncode==0, r2.stderr
+    calls2=read_sentinel(sentinel2)
+    assert not any("fetch" in c for c in calls2)
+    assert not any("remote" in c and "show" in c for c in calls2)
+    # omit base without HEAD
+    sentinel3=tmp_path/"calls3.log"
+    rec3=make_recording_git(sentinel3, shutil.which("git") or "git")
+    envr3=env_with_git_shim(env, rec3)
+    r3 = sandbox_git_at(repo, envr3, "start-branch","--no-fetch","feat/offline2")
+    assert r3.returncode==1
+    assert not any("fetch" in c for c in read_sentinel(sentinel3))
+    assert not any("remote" in c and "show" in c for c in read_sentinel(sentinel3))
+
+@pytest.mark.binary("sandbox-git")
+def test_guarded_worktree_passthrough_confinement_protected_branch_and_dotfiles_refusal(tmp_path: Path):
+    home,_,env = init_repo(tmp_path)
+    r = sandbox_git_at(home, env, "worktree","list")
+    assert r.returncode==0
+    repo,_ = _init_project_repo(home/"devel","app4", env)
+    r2 = sandbox_git_at(repo, env, "worktree","list")
+    assert r2.returncode==0
+    for cmd in [["worktree","remove","x"],["worktree","prune"],["worktree","add","/tmp/x","-b","feat/x","HEAD"]]:
+        rr = sandbox_git_at(home, env, *cmd)
+        assert rr.returncode==1
+        assert "refusing mutating worktree operation against ~/.dotfiles" in rr.stderr
+    # escape
+    r3 = sandbox_git_at(repo, env, "worktree","add","../../escape","-b","feat/x","HEAD")
+    assert r3.returncode==1
+    assert "outside allowed worktree root" in r3.stderr
+    # symlink escape
+    wt_base = Path(env.get("SANDBOX_GIT_WORKTREE_ROOT", str(home/"devel"/".worktrees"))).resolve() if False else home/"devel"/".worktrees"
+    wt_base.mkdir(parents=True, exist_ok=True)
+    outside = tmp_path/"outside"; outside.mkdir()
+    link = wt_base/"link"; 
+    try:
+        link.symlink_to(outside)
+    except: pass
+    if link.exists():
+        r4 = sandbox_git_at(repo, env, "worktree","add",str(link/"escape"),"-b","feat/y","HEAD")
+        assert r4.returncode==1
+        assert "outside allowed worktree root" in r4.stderr
+    r5 = sandbox_git_at(repo, env, "worktree","add","-f",str(home/"devel"/".worktrees"/"app4"/"feat-x"),"-b","feat/x","HEAD")
+    assert r5.returncode==1
+    assert "refusing forced worktree add" in r5.stderr
+    allowed = str(home/"devel"/".worktrees"/"app4"/"feat-main")
+    r6 = sandbox_git_at(repo, env, "worktree","add",allowed,"-b","main","HEAD")
+    assert r6.returncode==1
+    assert "protected/significant branch" in r6.stderr
+    r7 = sandbox_git_at(repo, env, "worktree","add",allowed,"main")
+    assert r7.returncode==1
+    # detach allowed
+    ok_path = str(home/"devel"/".worktrees"/"app4"/"detach-ok")
+    r8 = sandbox_git_at(repo, env, "worktree","add","--detach",ok_path,"HEAD")
+    assert r8.returncode==0, r8.stderr
+
+@pytest.mark.binary("sandbox-git")
+def test_expectation_gate_works_inside_linked_worktree(tmp_path: Path):
+    import json as json_mod
+    home,_,env = init_repo(tmp_path)
+    repo,_ = _init_project_repo(home/"devel","app5", env)
+    r = sandbox_git_at(repo, env, "start-worktree","feat/gate","main","origin")
+    assert r.returncode==0
+    wt = Path(r.stdout.strip().splitlines()[-1])
+    dg = ["git","-C",str(wt)]
+    head = subprocess.run([*dg,"rev-parse","HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    branch = subprocess.run([*dg,"symbolic-ref","--quiet","--short","HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    url = subprocess.run(["git","-C",str(repo),"config","--get","remote.origin.url"], capture_output=True, text=True, check=True).stdout.strip()
+    ok = sandbox_git_at(wt, env, "--expect-root",str(wt),"--expect-head",head,"--expect-branch",branch,"--expect-upstream","none","--expect-destination",f"origin:refs/heads/{branch}","--expect-push-url",url,"--check-only","publish")
+    assert ok.returncode==0
+    assert json_mod.loads(ok.stdout)["all_match"] is True
+    bad = sandbox_git_at(wt, env, "--expect-root",str(repo),"--expect-head",head,"--expect-branch",branch,"--expect-upstream","none","--expect-destination",f"origin:refs/heads/{branch}","--expect-push-url",url,"--check-only","publish")
+    assert bad.returncode==1
+
+@pytest.mark.binary("sandbox-git")
+def test_help_documents_start_worktree_and_no_fetch(tmp_path: Path):
+    home,_,env = init_repo(tmp_path)
+    sentinel=tmp_path/"calls.log"
+    fake=make_failing_git(sentinel)
+    r = sandbox_git_at(home, env_with_failing_git(env, fake), "--help")
+    assert r.returncode==0
+    assert "start-worktree" in r.stdout
+    assert "--no-fetch" in r.stdout
+    assert "SANDBOX_GIT_WORKTREE_ROOT" in r.stdout
+    assert not sentinel.exists()
