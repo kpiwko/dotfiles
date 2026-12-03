@@ -47,6 +47,9 @@ permissions:
     resource: "sandbox-git start-branch*"
     effect: allow
   - action: shell
+    resource: "sandbox-git start-worktree*"
+    effect: allow
+  - action: shell
     resource: "sandbox-git sync-base*"
     effect: allow
   - action: shell
@@ -110,6 +113,12 @@ permissions:
     resource: "sandbox-git switch*"
     effect: allow
   - action: shell
+    resource: "sandbox-git worktree list*"
+    effect: allow
+  - action: shell
+    resource: "sandbox-git publish*"
+    effect: allow
+  - action: shell
     resource: "sandbox-git push"
     effect: allow
   - action: shell
@@ -144,6 +153,21 @@ permissions:
     effect: ask
   - action: shell
     resource: "sandbox-git restore*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git worktree add*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git worktree remove*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git worktree prune*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git worktree move*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git worktree unlock*"
     effect: ask
   - action: shell
     resource: "rm -rf*"
@@ -220,7 +244,7 @@ explicit parent-facing report.
   `package.json` scripts, `make`, `just`, `pytest`, and similar established
   entry points rather than inventing ad-hoc command sequences. Read the
   relevant docs (`AGENTS.md`, `docs/`, ADRs) before deviating from them.
-- Work directly in the current checkout and preserve existing user work.
+- Work directly in the assigned checkout or worktree and preserve existing user work.
 - Use `sandbox-find` instead of `find` when shell-side file discovery is
   genuinely required.
 - Use `sandbox-git` for every Git operation. Never invoke raw `git`,
@@ -245,12 +269,16 @@ explicit parent-facing report.
 ## Branch initialization
 
 Before loading `init-change`, check the actual branch state with
-`sandbox-git status` and `sandbox-git log`. If you are already on the intended
+`sandbox-git status`, `sandbox-git worktree list`, and `sandbox-git log`. If you are already on the intended
 clean feature branch with the working tree in the expected state, skip the
 branch setup ceremony and proceed to the edit — redundant branch creation or
 synchronization is wasted work, not diligence. Only fetch, rebase, or create a
 branch when the state, the parent instructions, or `init-change` itself
-requires it.
+requires it. For isolated project work, use `sandbox-git start-worktree` for a linked worktree; in `$HOME` dotfiles or an existing dedicated worktree, use `sandbox-git start-branch`. Never use native `worktree_create` or `session.move`.
+
+## Git worktrees
+
+Linked worktrees live under `~/devel/.worktrees/<rel-repo-path>/<branch-slug>`; never create linked worktrees against `~/.dotfiles`. In nested multi-repo workspaces, target the nested repository directory. Explicitly prohibit OpenCode native `worktree_create`, `worktree_remove`, `session.move`, and Superpowers `using-git-worktrees`.
 
 ## Return
 

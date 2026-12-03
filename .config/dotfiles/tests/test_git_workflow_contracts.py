@@ -30,13 +30,14 @@ REVIEWER = (AGENTS_DIR / "reviewer.md").read_text()
 PLANNER = (AGENTS_DIR / "planner.md").read_text()
 INIT_CHANGE = (SKILLS_DIR / "init-change" / "SKILL.md").read_text()
 PUBLISH_CHANGE = (SKILLS_DIR / "publish-change" / "SKILL.md").read_text()
+ZWEISTEIN = (AGENTS_DIR / "zweistein.md").read_text()
 
 # A raw Git command prescription such as `git status` or `git rebase ...`.
 # The lookbehind keeps documented `sandbox-git ...` wrapper usage out.
 RAW_GIT_COMMAND = re.compile(
     r"(?<![A-Za-z-])git\s+"
     r"(?:status|fetch|rebase|push|pull|merge|add|commit|switch|checkout|"
-    r"branch|reset|clean|restore|clone|init)\b"
+    r"branch|reset|clean|restore|clone|init|worktree)\b"
 )
 # An embedded directory change such as `cd /path` inside an example.
 EMBEDDED_CD = re.compile(r"(?<![A-Za-z-])cd\s+[A-Za-z0-~/._(-]")
@@ -274,6 +275,7 @@ def test_orchestrator_keeps_forbidden_child_command_rule() -> None:
 
 def test_orchestrator_prescribes_no_raw_git_or_embedded_cd() -> None:
     assert prescribed_violations(ORCHESTRATOR) == []
+    assert prescribed_violations(ZWEISTEIN) == []
 
 
 # --- Worker: wrapper recognition and execution-layer honesty ----------------
@@ -437,6 +439,12 @@ WORKER_DESTRUCTIVE_CARVE_OUTS = {
     "sandbox-git push -f origin main": '"sandbox-git push -f*"',
     "sandbox-git push --delete origin topic": '"sandbox-git push --delete*"',
     "sandbox-git commit --amend": '"sandbox-git commit --amend*"',
+    "sandbox-git worktree add /tmp/x feat/a": '"sandbox-git worktree add*"',
+    "sandbox-git worktree remove /tmp/x": '"sandbox-git worktree remove*"',
+    "sandbox-git worktree remove --force /tmp/x": '"sandbox-git worktree remove*"',
+    "sandbox-git worktree prune": '"sandbox-git worktree prune*"',
+    "sandbox-git worktree move /tmp/a /tmp/b": '"sandbox-git worktree move*"',
+    "sandbox-git worktree unlock /tmp/x": '"sandbox-git worktree unlock*"',
 }
 # Destructive commands that also match an earlier broad `allow` pattern; the
 # ask carve-out must win against exactly this shadowing.
@@ -455,6 +463,9 @@ def assert_worker_decision_table(rules: list[tuple[str, str, str]]) -> None:
         ("sandbox-git branch feature", "allow"),
         ("sandbox-git push", "allow"),
         ("sandbox-git push origin main", "ask"),
+        ("sandbox-git worktree list", "allow"),
+        ("sandbox-git start-worktree feat/x", "allow"),
+        ("git worktree list", "deny"),
         ("sandbox-git checkout feature", "allow"),
         ("sandbox-git commit -m msg", "allow"),
         *WORKER_DESTRUCTIVE_CARVE_OUTS.items(),
@@ -959,6 +970,58 @@ def test_reviewer_dependency_or_environment_change_is_not_automatic_review() -> 
         "without automatically triggering a review absent a relevant code or criteria change",
     ):
         assert phrase in section, phrase
+
+
+def test_worker_trailing_broad_worktree_allow_is_detected_as_widening() -> None:
+    rules = frontmatter_permission_rules(WORKER)
+    widened = list(rules) + [("shell", '"sandbox-git worktree *"', "allow")]
+    with pytest.raises(AssertionError):
+        assert_worker_decision_table(widened)
+    with pytest.raises(AssertionError):
+        assert_destructive_asks_are_last_match(widened)
+
+
+def test_zweistein_worktree_permissions_match_safety_boundary() -> None:
+    rules = frontmatter_permission_rules(ZWEISTEIN)
+    assert resolve_permission(rules, "sandbox-git start-worktree feat/x") == "allow"
+    assert resolve_permission(rules, "sandbox-git worktree list") == "allow"
+    assert resolve_permission(rules, "sandbox-git publish") == "allow"
+    for cmd in ("sandbox-git worktree add /tmp/x feat/a", "sandbox-git worktree remove /tmp/x", "sandbox-git worktree prune", "sandbox-git worktree move /tmp/a /tmp/b", "sandbox-git worktree unlock /tmp/x"):
+        assert resolve_permission(rules, cmd) == "ask", cmd
+
+
+def test_orchestrator_worktree_guidance() -> None:
+    sec = norm(markdown_section(ORCHESTRATOR, "Delegation execution contract"))
+    assert "sandbox-git start-worktree" in sec
+    assert "return-to-base" in sec
+    assert "Do not add cleanup" in sec
+    assert "worktree_create" in sec or "worktree" in sec
+
+
+def test_worker_worktree_guidance() -> None:
+    assert "sandbox-git worktree list" in WORKER or "worktree list" in WORKER
+    assert "worktree_create" in WORKER
+
+
+def test_planner_worktree_guidance() -> None:
+    sec = norm(markdown_section(PLANNER, "Plan shape"))
+    assert "worktree" in sec.lower()
+
+
+def test_zweistein_worktree_guidance() -> None:
+    assert "sandbox-git worktree list" in ZWEISTEIN
+    assert "start-worktree" in ZWEISTEIN
+
+
+def test_init_change_worktree_guidance() -> None:
+    assert "sandbox-git worktree list" in INIT_CHANGE
+    assert "start-worktree" in INIT_CHANGE
+    assert "Never create linked worktrees against `~/.dotfiles`" in INIT_CHANGE
+
+
+def test_publish_change_worktree_guidance() -> None:
+    assert "linked worktree" in PUBLISH_CHANGE.lower()
+    assert "worktree removal" in PUBLISH_CHANGE.lower() or "worktree removal/pruning" in PUBLISH_CHANGE
 
 
 def test_architect_permission_frontmatter_allows_dotfiles_and_project_adrs() -> None:

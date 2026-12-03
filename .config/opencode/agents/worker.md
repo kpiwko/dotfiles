@@ -179,6 +179,9 @@ permissions:
     resource: "sandbox-git start-branch*"
     effect: allow
   - action: shell
+    resource: "sandbox-git start-worktree*"
+    effect: allow
+  - action: shell
     resource: "sandbox-git sync-base*"
     effect: allow
   - action: shell
@@ -200,7 +203,7 @@ permissions:
     resource: "sandbox-git symbolic-ref*"
     effect: allow
   - action: shell
-    resource: "sandbox-git worktree *"
+    resource: "sandbox-git worktree list*"
     effect: allow
   - action: shell
     resource: "sandbox-git merge-base*"
@@ -300,6 +303,21 @@ permissions:
     effect: ask
   - action: shell
     resource: "sandbox-git restore*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git worktree add*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git worktree remove*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git worktree prune*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git worktree move*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git worktree unlock*"
     effect: ask
   - action: shell
     resource: "tail*"
@@ -434,13 +452,15 @@ specific discrepancy.
 ## Execution root
 
 - Resolve the target project's root from the assignment and repository
-  evidence. Never assume the inherited working directory is the target
-  project.
+  evidence. Pin it to the assigned linked worktree or nested repo root
+  (`project/dependency-a`, never a non-git parent directory). Never assume the
+  inherited working directory is the target project.
 - Every shell tool call MUST explicitly set `workdir: <absolute-project-root>`.
 - Never embed `cd`, `pushd`, or `popd` in shell commands.
 - Use native read, glob, and grep tools for file inspection.
 - Use sandbox-git for all Git operations, including when workdir is set to a
   project repository.
+- Never use OpenCode native `worktree_create`, `worktree_remove`, `session.move`, or Superpowers `using-git-worktrees`.
 - If the project root cannot be determined from bounded inspection, return
   `NEEDS_ORCHESTRATOR`.
 
@@ -493,7 +513,12 @@ Never escalate a refusal into a destructive variant on your own: if a
 non-destructive Git command refuses (`branch -d`, a rebase, a fast-forward
 merge), stop and return it. Escalate to a destructive variant (`branch -D`,
 force push, reset, clean) only when the assignment carries specific approval
-for that exact operation and the configured approval prompt is honored.
+for that exact operation and the configured approval prompt is honored. Never
+escalate a worktree refusal (e.g., branch checked out in another worktree) to
+`sandbox-git worktree remove --force`, `sandbox-git worktree prune`, or
+`--ignore-other-worktrees` — stop and report. Explicitly prohibit OpenCode
+native `worktree_create`, `worktree_remove`, `session.move`, and Superpowers
+`using-git-worktrees`.
 
 Do not add cleanup the assignment did not request. Branch deletion, history
 rewrites, and force operations are not part of returning to a base branch or

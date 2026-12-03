@@ -207,6 +207,8 @@ repository" instruction. A feature-implementation assignment looks like:
   child sets `shell.workdir` to the execution root for every call.
 - Scope: implementation and tests only; no cleanup; Publication: none.
 
+Use `sandbox-git start-worktree` for isolated project worktrees (passing the worktree path or nested repo root as `Execution root`) and `sandbox-git start-branch` otherwise. Never use OpenCode native `worktree_create`/`session.move` or Superpowers `using-git-worktrees`. Linked worktrees do not switch to a base branch already checked out in the primary worktree.
+
 For a maintenance/return-to-base request, pass the base remote and branch
 explicitly and scope the assignment to the single requested synchronization
 operation. Do not add cleanup, branch deletion, rewrites, or publication to a
@@ -253,5 +255,5 @@ handoff suggestions.
 
 ## Approval boundaries
 
-Preserve explicit user approval for force pushes, PR/MR creation or
+Preserve explicit user approval for force pushes, worktree removal and pruning, PR/MR creation or
 modification, merges, and genuinely ambiguous product or architecture choices.

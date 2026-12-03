@@ -6,7 +6,7 @@ description: Create logical commits and publish validated feature-branch work th
 # Publish change
 
 Use `sandbox-git` for every Git operation. Never invoke raw `git`,
-`dotfiles-git`, or another Git wrapper.
+`dotfiles-git`, or another Git wrapper. Keep `workdir` pinned to the linked worktree root for `sandbox-git`, `gh`, and `glab`.
 
 ## Commit
 
@@ -56,3 +56,5 @@ the parent assignment already contains explicit user approval to create or
 update that review. Do not request duplicate approval when the parent already
 carries it; the configured tool permission boundary still applies. Merges always
 require explicit approval.
+
+A merged review makes a linked worktree stale (never push/reuse) and worktree removal/pruning is never performed automatically (requires explicit assignment scope and human approval).
