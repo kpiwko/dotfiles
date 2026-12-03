@@ -205,6 +205,41 @@ def test_wt_stale_globals_not_used_for_broken_repo(tmp_path: Path):
         assert ec == 1, f"{args} should fail: {out} {err}"
         assert pwd == start_pwd, f"pwd changed on broken {args}: {pwd}"
 
+def test_wt_resolve_interactive_numbered_selection_on_pty(tmp_path: Path):
+    import pty, os as _os, shutil, pathlib
+    home = tmp_path/"home"; home.mkdir()
+    (home/".dotfiles").mkdir()
+    repo = tmp_path/"repo-pty"
+    init_git_repo(repo)
+    wt1 = tmp_path/"wt-pty1"
+    wt2 = tmp_path/"wt-pty2"
+    add_worktree(repo, "feat/pty1", wt1)
+    add_worktree(repo, "feat/pty2", wt2)
+    # PATH without fzf: directory with only git and python3
+    bin_dir = tmp_path/"bin-nofzf"; bin_dir.mkdir()
+    for name in ("git","python3"):
+        p=shutil.which(name)
+        if p:
+            _os.symlink(p, bin_dir/name)
+    master, slave = pty.openpty()
+    try:
+        env=_os.environ.copy()
+        env["HOME"]=str(home)
+        env["PATH"]=str(bin_dir)
+        proc=subprocess.Popen([str(ROOT/".local/bin/wt-resolve")], cwd=repo, stdin=slave, stdout=subprocess.PIPE, stderr=slave, text=True, env=env)
+        # Give process time to print prompt, then send selection
+        import time; time.sleep(0.3)
+        _os.write(master, b"1\n")
+        try:
+            out,_=proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out,_=proc.communicate()
+        assert proc.returncode==0, f"rc={proc.returncode} out={out}"
+        assert out.strip()==f"CD\t{repo}", f"got {out!r} expected CD\\t{repo}"
+    finally:
+        _os.close(master); _os.close(slave)
+
 def test_wt_empty_non_git_dir_fails_cleanly(tmp_path: Path):
     home = tmp_path/"home"; home.mkdir()
     (home/".dotfiles").mkdir()
