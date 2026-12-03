@@ -20,6 +20,7 @@ Start with the narrowest document that covers the task:
 | OpenShell gateway | `.config/k8s/openshell/README.md` |
 | OpenShell sandbox for OpenCode | `.config/k8s/openshell/opencode/README.md` |
 | Caddy reverse proxy and TLS | `.config/caddy/README.md` |
+| Architecture decision records (ADRs) | `.config/dotfiles/docs/adr/` |
 
 Agent instructions live in `.config/opencode/AGENTS.md`.
 
@@ -43,10 +44,11 @@ git --git-dir="$HOME/.dotfiles" --work-tree="$HOME" config --local status.showUn
 git --git-dir="$HOME/.dotfiles" --work-tree="$HOME" checkout
 ```
 
-After checkout, `sandbox-git` is the normal Git entry point for agents. From
-exactly `$HOME` it automatically uses
-`git --git-dir="$HOME/.dotfiles" --work-tree="$HOME"`; from other repositories
-it uses normal Git.
+After checkout, `sandbox-git` is the normal Git entry point for agents. It
+targets the bare `$HOME` dotfiles repository (`~/.dotfiles`, work tree `$HOME`)
+when invoked from `$HOME` or a non-repository subdirectory of `$HOME`, and
+targets normal Git (including linked worktrees) when invoked from project
+repositories.
 
 ## Machine-specific git config
 

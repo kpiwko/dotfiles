@@ -961,6 +961,17 @@ def test_reviewer_dependency_or_environment_change_is_not_automatic_review() -> 
         assert phrase in section, phrase
 
 
+def test_architect_permission_frontmatter_allows_dotfiles_and_project_adrs() -> None:
+    text = (AGENTS_DIR / "architect.md").read_text()
+    rules = frontmatter_permission_rules(text)
+    for resource in ('"docs/*/adr/**"', '"docs/adr/**"', '".config/dotfiles/docs/adr/**"'):
+        idx = rule_index(rules, resource, action="edit")
+        assert rules[idx][2] == "allow"
+    deny_idx = rule_index(rules, '"*"', action="edit")
+    for resource in ('"docs/*/adr/**"', '"docs/adr/**"', '".config/dotfiles/docs/adr/**"'):
+        assert deny_idx < rule_index(rules, resource, action="edit")
+
+
 def test_reviewer_no_duplicate_review_for_unchanged_revision() -> None:
     """An unchanged relevant-scope revision must not trigger a duplicate
     review; a relevant fix, unclosed finding, or changed criteria must."""

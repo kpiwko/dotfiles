@@ -10,6 +10,12 @@ permissions:
   - action: edit
     resource: "docs/*/adr/**"
     effect: allow
+  - action: edit
+    resource: "docs/adr/**"
+    effect: allow
+  - action: edit
+    resource: ".config/dotfiles/docs/adr/**"
+    effect: allow
   - action: shell
     resource: "*"
     effect: deny
