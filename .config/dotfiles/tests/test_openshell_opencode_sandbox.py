@@ -88,13 +88,21 @@ def test_only_otel_plugin_configured_with_experiment_header() -> None:
     ]
 
 
-def test_only_illusionist_model_is_exposed() -> None:
-    model = _config()["providers"]["agentgateway"]["models"]["illusionist"]
-    assert model["modelID"] == "illusionist"
-    assert model["capabilities"]["tools"] is True
-    assert model["capabilities"]["input"] == ["text"]
-    assert model["capabilities"]["output"] == ["text"]
-    assert model["limit"] == {"context": 350000, "output": 64000}
+def test_exposed_models_are_illusionist_and_worker() -> None:
+    models = _config()["providers"]["agentgateway"]["models"]
+    assert set(models) == {"illusionist", "worker"}
+    illusionist = models["illusionist"]
+    assert illusionist["modelID"] == "illusionist"
+    assert illusionist["capabilities"]["tools"] is True
+    assert illusionist["capabilities"]["input"] == ["text"]
+    assert illusionist["capabilities"]["output"] == ["text"]
+    assert illusionist["limit"] == {"context": 350000, "output": 64000}
+    worker = models["worker"]
+    assert worker["modelID"] == "worker"
+    assert worker["name"] == "Worker (Muse)"
+    assert worker["body"] == {"reasoning_effort": "low"}
+    assert worker["capabilities"] == {"tools": True, "input": ["text", "image"], "output": ["text"]}
+    assert worker["limit"] == {"context": 350000, "output": 32000}
 
 
 def test_no_mcp_or_extra_plugins() -> None:
@@ -118,7 +126,7 @@ SENTINEL_KEY = "sk-agentgateway-sentinel-2f9c1d7b4a"
 
 IMAGE = (
     "ghcr.io/kpiwko/opencode-sandbox@sha256:"
-    "1f13a548cd5e4d8e467a1328607efdfccd20cc31155356a70340cab96988edd6"
+    "98e59336738190566517870f425ec5c5be9ed8bf853cbe2482739a54bdb34de6"
 )
 
 
@@ -717,3 +725,34 @@ def test_baked_plugin_path_is_covered_by_the_filesystem_policy() -> None:
 
     assert any(package.startswith(prefix + "/") for prefix in policy["read_only"])
     assert not any(package.startswith(prefix + "/") for prefix in policy["read_write"])
+
+def test_create_sandbox_honours_config_flag(tmp_path: Path, clean_env: dict[str, str]) -> None:
+    custom = tmp_path / "custom.json"
+    custom.write_text("{}")
+    proc, calls = _run(WRAPPER, tmp_path, clean_env, args=["--config", str(custom)])
+    assert proc.returncode == 0, proc.stderr
+    upload = _call_starting(calls, "sandbox", "upload")
+    assert upload[3] == str(custom)
+    assert upload[4] == "/sandbox/.config/opencode/opencode.json"
+    assert upload[5] == "--no-git-ignore"
+
+def test_create_sandbox_rejects_missing_or_dashed_config_before_openshell(tmp_path: Path, clean_env: dict[str, str]) -> None:
+    proc, calls = _run(WRAPPER, tmp_path, clean_env, args=["--config"])
+    assert proc.returncode == 2
+    assert "usage:" in proc.stderr
+    assert calls == []
+    proc, calls = _run(WRAPPER, tmp_path, clean_env, args=["--config", "--name"])
+    assert proc.returncode == 2
+    assert "usage:" in proc.stderr
+    assert calls == []
+    missing = tmp_path / "missing.json"
+    proc, calls = _run(WRAPPER, tmp_path, clean_env, args=["--config", str(missing)])
+    assert proc.returncode == 1
+    assert str(missing) in proc.stderr
+    assert calls == []
+
+def test_create_sandbox_help_documents_config_flag(tmp_path: Path, clean_env: dict[str, str]) -> None:
+    proc, calls = _run(WRAPPER, tmp_path, clean_env, args=["--help"])
+    assert proc.returncode == 0
+    assert calls == []
+    assert "--config" in proc.stderr

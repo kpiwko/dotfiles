@@ -39,6 +39,22 @@
             "context": 350000,
             "output": 64000
           }
+        },
+        "worker": {
+          "modelID": "worker",
+          "name": "Worker (Muse)",
+          "body": {
+            "reasoning_effort": "low"
+          },
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image"],
+            "output": ["text"]
+          },
+          "limit": {
+            "context": 350000,
+            "output": 32000
+          }
         }
       }
     }

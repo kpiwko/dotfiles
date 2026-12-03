@@ -51,7 +51,7 @@ GATEWAY_ENDPOINT="${OPENSHELL_GATEWAY_ENDPOINT:-$GATEWAY_ENDPOINT_DEFAULT}"
 # ships OpenCode 1.x, which drops the V2 `providers` block and cannot resolve a
 # model. To move to a new build, take the digest printed in that repository's
 # workflow summary.
-IMAGE="ghcr.io/kpiwko/opencode-sandbox@sha256:1f13a548cd5e4d8e467a1328607efdfccd20cc31155356a70340cab96988edd6"
+IMAGE="ghcr.io/kpiwko/opencode-sandbox@sha256:98e59336738190566517870f425ec5c5be9ed8bf853cbe2482739a54bdb34de6"
 # Must equal network_policies.*.binaries[].path in sandbox-policy.yaml.
 OPENCODE_BINARY="/usr/local/bin/opencode"
 
@@ -65,7 +65,7 @@ NAME="$NAME_DEFAULT"
 
 usage() {
     cat >&2 <<EOF
-usage: create-sandbox.sh [--name NAME] [--gateway-endpoint URL]
+usage: create-sandbox.sh [--name NAME] [--gateway-endpoint URL] [--config PATH]
 
   --name NAME             sandbox name (default: $NAME_DEFAULT)
   --gateway-endpoint URL  OpenShell gateway endpoint to operate on (default:
@@ -93,6 +93,11 @@ while [[ $# -gt 0 ]]; do
         --gateway-endpoint)
             [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || { usage; exit 2; }
             GATEWAY_ENDPOINT="$2"
+            shift 2
+            ;;
+        --config)
+            [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || { usage; exit 2; }
+            CONFIG="$2"
             shift 2
             ;;
         -h|--help)
