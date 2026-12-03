@@ -89,11 +89,16 @@ comment-free.
 
 ## Git safety
 
-Agents use only `sandbox-git` for Git operations. It selects
-`git --git-dir="$HOME/.dotfiles" --work-tree="$HOME"` when invoked from exactly
-`$HOME`, and ordinary Git in other repositories. Raw `git`, `dotfiles-git`, and
-the former `sandbox-git-push` path are not part of the implementation workflow.
-Destructive `sandbox-git` forms remain approval-gated by agent permissions.
+Agents use only `sandbox-git` for Git operations. `git_base()` selects
+`git --git-dir="$HOME/.dotfiles" --work-tree="$HOME"` only for exactly `$HOME`,
+`~/.dotfiles`, and non-repo `$HOME` subdirectories; otherwise it uses ordinary
+Git when a project `.git` directory or linked-worktree `.git` file is present,
+including OpenShell where `HOME` lacks `~/.dotfiles`. `sandbox-git start-worktree`
+is the single worktree creator (with `--no-fetch` offline mode); linked worktrees
+against `~/.dotfiles` are refused, destinations are confined under
+`SANDBOX_GIT_WORKTREE_ROOT` (default `~/devel/.worktrees`), and mutating/destructive
+`worktree` operations are approval-gated. Raw `git`, `dotfiles-git`, and the former
+`sandbox-git-push` path are not part of the implementation workflow.
 
 ## Local context and oMLX
 
@@ -125,7 +130,12 @@ Zellij session
 The main rule is: same checkout and a different AI conversation or task means
 an OpenCode session/tab (`Ctrl+n` / `session.new`, switched with `Ctrl+Tab` or
 `Ctrl+Shift+Tab`). A different checkout, worktree, or environment means a
-Zellij tab/session (`Alt+1/2/3`, `Alt+d`, or `Alt+r`).
+Zellij tab/session (`Alt+1/2/3`, `Alt+d`, or `Alt+r`). A Zellij tab per worktree
+is created via `sandbox-git start-worktree`; interactive switching uses the Zsh
+`wt` helper — both for dedicated worktree tabs and for multi-session repo tabs
+with a bottom `debug` pane. OpenCode native `worktree_create`/`session.move` are
+deliberately not used because they bypass `sandbox-git` guards and desync Zellij
+`cwd` scope.
 
 Use normal `opencode` by default; it connects to the OpenCode v2 shared
 background service. Do not use `--standalone` by default—reserve it for cases
