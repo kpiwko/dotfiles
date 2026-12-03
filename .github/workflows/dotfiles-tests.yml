@@ -26,6 +26,8 @@ jobs:
           python-version: '3.13'
           working-directory: .config/dotfiles
           enable-cache: false
+      - name: Install zsh
+        run: sudo apt-get update && sudo apt-get install -y zsh
       - name: Run tests owned by changed binaries
         shell: bash
         run: |
@@ -57,5 +59,7 @@ jobs:
           python-version: '3.13'
           working-directory: .config/dotfiles
           enable-cache: true
+      - name: Install zsh
+        run: sudo apt-get update && sudo apt-get install -y zsh
       - name: Run tests
         run: uv run --group test pytest
