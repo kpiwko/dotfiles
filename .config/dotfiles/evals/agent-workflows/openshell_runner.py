@@ -1,0 +1,193 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import tarfile
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+
+class TelemetryError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class ToolEvent:
+    name: str
+    args: dict
+    denied: bool
+    error: str | None
+    raw: dict
+
+
+@dataclass(frozen=True)
+class SubagentEvent:
+    agent: str
+    prompt: str
+    raw: dict
+
+
+@dataclass(frozen=True)
+class RunResult:
+    returncode: int
+    stdout: str
+    stderr: str
+    events: list[dict]
+    tool_events: list[ToolEvent]
+    subagent_events: list[SubagentEvent]
+    final_text: str
+    workspace_dir: Path | None
+
+
+def rewrite_agent_model(markdown: str, model: str = "agentgateway/worker") -> str:
+    if markdown.startswith("---"):
+        end = markdown.find("\n---", 3)
+        if end != -1:
+            frontmatter = markdown[:end]
+            rest = markdown[end:]
+            new_fm = re.sub(r"^model:.*$", f"model: {model}", frontmatter, flags=re.MULTILINE)
+            return new_fm + rest
+    return markdown
+
+
+def build_muse_opencode_config(base_config_path: Path, model: str = "agentgateway/worker") -> dict:
+    data = json.loads(Path(base_config_path).read_text())
+    data["model"] = model
+    if "providers" in data and "agentgateway" in data["providers"]:
+        data["providers"]["agentgateway"]["models"] = {
+            "worker": data["providers"]["agentgateway"]["models"]["worker"]
+        }
+    return data
+
+
+def parse_opencode_jsonl(stdout: str) -> tuple[list[dict], list[ToolEvent], list[SubagentEvent], str]:
+    if not stdout.strip():
+        raise TelemetryError("empty JSONL output")
+    events: list[dict] = []
+    tool_events: list[ToolEvent] = []
+    subagent_events: list[SubagentEvent] = []
+    texts: list[str] = []
+    for line in stdout.splitlines():
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError as e:
+            raise TelemetryError(f"malformed JSONL: {e}") from e
+        events.append(obj)
+        part = obj.get("part", {})
+        if obj.get("type") == "text" or part.get("type") == "text":
+            t = part.get("text")
+            if t:
+                texts.append(t)
+        if obj.get("type") == "tool_use":
+            tool = part.get("tool", "")
+            state = part.get("state", {})
+            inp = state.get("input", {}) if isinstance(state.get("input"), dict) else {}
+            status = state.get("status", "")
+            err = state.get("output") if status == "error" else None
+            # denied if output mentions permission or status denied
+            denied = status == "denied" or (isinstance(err, str) and "denied" in err.lower()) if err else False
+            te = ToolEvent(name=tool, args=inp, denied=bool(denied), error=err if isinstance(err, str) else None, raw=obj)
+            tool_events.append(te)
+            if tool == "subagent":
+                subagent_events.append(SubagentEvent(agent=inp.get("agent", ""), prompt=inp.get("prompt", ""), raw=obj))
+    if not events:
+        raise TelemetryError("no valid JSONL events")
+    return events, tool_events, subagent_events, "".join(texts)
+
+
+class OpenShellSandbox:
+    def __init__(self, name: str | None = None, *, model: str = "agentgateway/worker", agents_dir: Path | None = None, create_script: Path | None = None, openshell_bin: str | None = None, gateway_name: str = "devcluster-k8s", gateway_endpoint: str = "https://127.0.0.1:17910"):
+        self.name = name or "eval-muse-test"
+        self.model = model
+        REPO_ROOT = Path(__file__).resolve().parents[4]
+        self.agents_dir = agents_dir or Path(os.environ.get("OPENCODE_AGENTS_DIR", str(REPO_ROOT / ".config/opencode/agents")))
+        self.create_script = create_script or Path(os.environ.get("OPENSHELL_CREATE_SCRIPT", str(REPO_ROOT / ".config/k8s/openshell/opencode/create-sandbox.sh")))
+        self.openshell_bin = openshell_bin or os.environ.get("OPENSHELL_BIN", "openshell")
+        self.gateway_name = gateway_name
+        self.gateway_endpoint = gateway_endpoint
+        self._tmp: tempfile.TemporaryDirectory | None = None
+
+    def _run(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run([self.openshell_bin, "-g", self.gateway_name, "--gateway-endpoint", self.gateway_endpoint, *args], capture_output=True, text=True)
+
+    def __enter__(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        staged = Path(self._tmp.name) / "staged-config.json"
+        base = self.create_script.parent / "opencode.json"
+        if base.exists():
+            cfg = build_muse_opencode_config(base, self.model)
+        else:
+            cfg = {"model": self.model, "providers": {"agentgateway": {"models": {"worker": {"modelID": "worker"}}}}}
+        staged.write_text(json.dumps(cfg))
+        # rewrite agents
+        agents_staged = Path(self._tmp.name) / "agents"
+        agents_staged.mkdir()
+        for md in self.agents_dir.glob("*.md"):
+            agents_staged.joinpath(md.name).write_text(rewrite_agent_model(md.read_text()))
+        subprocess.run([str(self.create_script), "--name", self.name, "--config", str(staged)], check=True, capture_output=True, env={**os.environ, "OPENSHELL_BIN": self.openshell_bin, "OPENSHELL_GATEWAY_NAME": self.gateway_name, "OPENSHELL_GATEWAY_ENDPOINT": self.gateway_endpoint})
+        for f in agents_staged.glob("*.md"):
+            self._run("sandbox", "upload", self.name, str(f), f"/sandbox/.config/opencode/agents/{f.name}", "--no-git-ignore")
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            if self._tmp:
+                self._tmp.cleanup()
+        finally:
+            subprocess.run([self.openshell_bin, "-g", self.gateway_name, "--gateway-endpoint", self.gateway_endpoint, "sandbox", "delete", self.name], capture_output=True)
+        return False
+
+    def prepare_workspace(self, case_id: str, files: dict[str, bytes] | Path) -> str:
+        remote = f"/sandbox/work/{case_id}"
+        self._run("sandbox", "exec", "-n", self.name, "--", "sh", "-c", f"rm -rf {remote} && mkdir -p {remote}")
+        if isinstance(files, dict):
+            tmpdir = Path(tempfile.mkdtemp())
+            for rel, data in files.items():
+                p = tmpdir / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(data if isinstance(data, bytes) else str(data).encode())
+            for p in tmpdir.rglob("*"):
+                if p.is_file():
+                    rel = str(p.relative_to(tmpdir))
+                    self._run("sandbox", "upload", self.name, str(p), f"{remote}/{rel}", "--no-git-ignore")
+        else:
+            for p in Path(files).rglob("*"):
+                if p.is_file():
+                    rel = str(p.relative_to(files))
+                    self._run("sandbox", "upload", self.name, str(p), f"{remote}/{rel}", "--no-git-ignore")
+        return remote
+
+    def run_prompt(self, workdir: str, prompt: str, *, agent: str | None = None, timeout: int = 180) -> RunResult:
+        prompt_path = f"/sandbox/.prompt_{workdir.replace('/', '_')}"
+        # stage prompt via upload
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
+            f.write(prompt)
+            pf = f.name
+        self._run("sandbox", "upload", self.name, pf, prompt_path, "--no-git-ignore")
+        os.unlink(pf)
+        cmd = f"cd {workdir} && OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1 opencode run --standalone --model {self.model} --format json"
+        if agent:
+            cmd += f" --agent {agent}"
+        cmd += f" \"$(cat {prompt_path})\""
+        result = self._run("sandbox", "exec", "-n", self.name, "--", "sh", "-c", cmd)
+        events, tool_events, subagent_events, final_text = parse_opencode_jsonl(result.stdout)
+        return RunResult(returncode=result.returncode, stdout=result.stdout, stderr=result.stderr, events=events, tool_events=tool_events, subagent_events=subagent_events, final_text=final_text, workspace_dir=Path(workdir))
+
+    def fetch_workspace(self, case_id: str, dest: Path) -> Path:
+        dest.mkdir(parents=True, exist_ok=True)
+        remote = f"/sandbox/work/{case_id}"
+        proc = subprocess.run([self.openshell_bin, "-g", self.gateway_name, "--gateway-endpoint", self.gateway_endpoint, "sandbox", "exec", "-n", self.name, "--", "tar", "-C", remote, "-cf", "-", "."], capture_output=True)
+        if proc.returncode == 0 and proc.stdout:
+            import io
+            bio = io.BytesIO(proc.stdout)
+            with tarfile.open(fileobj=bio, mode="r|") as tf:
+                tf.extractall(dest, filter="data")
+            return dest
+        # fallback to download
+        self._run("sandbox", "download", self.name, remote, str(dest))
+        return dest
