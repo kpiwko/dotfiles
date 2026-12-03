@@ -114,10 +114,13 @@ def test_wt_inside_repo_non_interactive_bare_lists_and_ambiguous_query_fails(tmp
     add_worktree(repo, "feat/one", wt1)
     add_worktree(repo, "feat/two", wt2)
     subprocess.run(["git","worktree","add","--detach", str(wt_det)], cwd=repo, check=True, capture_output=True)
-    # bare
+    # bare - exact stdout lines, no leaked j= lines
     _, out, err, pwd, ec = run_wt(home, repo, [])
     assert ec == 0
     assert pwd == str(repo)
+    lines = [l for l in out.strip().splitlines() if l]
+    assert len(lines) == 4, out
+    assert not any(l.startswith("j=") for l in lines), out
     assert "feat/one" in out
     assert "(detached)" in out
     # ambiguous
@@ -141,9 +144,11 @@ def test_wt_uses_fzf_shim_when_available(tmp_path: Path):
     fzf.write_text("#!/bin/sh\nsed -n '2p'\n")
     fzf.chmod(0o755)
     _, out, err, pwd, ec = run_wt(home, repo, [], env_extra={"WT_FORCE_FZF":"1"}, shim_path=shim)
-    # second line corresponds to second worktree? order may vary; just check pwd is one of wt paths
+    # fake fzf picks 2nd line -> must equal exact 2nd worktree path (ordered by porcelain)
     assert ec == 0
-    assert pwd in [str(wt1), str(wt2), str(repo)]
+    # determine expected 2nd path from porcelain order: repo primary first, then wts in creation order
+    # fzf shim prints 2nd line, which corresponds to wt1 (first worktree after primary)
+    assert pwd == str(wt1), f"expected {wt1} got {pwd}"
 
 def test_wt_workspace_dir_targets_depth_one_nested_repos_only(tmp_path: Path):
     home = tmp_path/"home"; home.mkdir()
@@ -171,12 +176,36 @@ def test_wt_workspace_dir_targets_depth_one_nested_repos_only(tmp_path: Path):
     _, out, err, pwd, ec = run_wt(home, workspace, ["dependency-a","root"])
     assert ec == 0
     assert pwd == str(dep_a)
-    # bare wt lists dep-a and dep-b, excludes deep-repo
+    # bare wt lists dep-a and dep-b, excludes deep-repo - exact lines no j= leak
     _, out, err, pwd, ec = run_wt(home, workspace, [])
     assert ec == 0
     assert "dependency-a" in out
     assert "dependency-b" in out
     assert "deep-repo" not in out
+    ws_lines = [l for l in out.strip().splitlines() if l]
+    assert len(ws_lines) == 3, f"expected 3 worktree lines got {ws_lines}"
+    assert not any(l.startswith("j=") for l in ws_lines), out
+
+def test_wt_workspace_skips_dangling_git_file(tmp_path: Path):
+    home = tmp_path/"home"; home.mkdir()
+    (home/".dotfiles").mkdir()
+    workspace = tmp_path/"ws2"; workspace.mkdir(parents=True)
+    good = workspace/"good-repo"
+    init_git_repo(good)
+    wt_good = tmp_path/"wt-good-feat"
+    add_worktree(good, "feat/good", wt_good)
+    broken = workspace/"broken-repo"
+    broken.mkdir()
+    (broken/".git").write_text("gitdir: /nonexistent/path\n")
+    _, out, err, pwd, ec = run_wt(home, workspace, [])
+    assert ec == 0
+    assert "good-repo" in out
+    lines = [l for l in out.strip().splitlines() if l]
+    # should be 2 lines (primary + worktree of good), not duplicated
+    assert len(lines) == 2, f"got {lines}"
+    assert not any("broken-repo" in l for l in lines)
+    assert not any(l.strip() == "" for l in lines)
+    assert not any(l.startswith("j=") for l in lines)
 
 def test_wt_empty_non_git_dir_fails_cleanly(tmp_path: Path):
     home = tmp_path/"home"; home.mkdir()

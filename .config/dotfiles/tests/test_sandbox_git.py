@@ -1923,18 +1923,15 @@ def test_guarded_worktree_passthrough_confinement_protected_branch_and_dotfiles_
     r3 = sandbox_git_at(repo, env, "worktree","add","../../escape","-b","feat/x","HEAD")
     assert r3.returncode==1
     assert "outside allowed worktree root" in r3.stderr
-    # symlink escape
-    wt_base = Path(env.get("SANDBOX_GIT_WORKTREE_ROOT", str(home/"devel"/".worktrees"))).resolve() if False else home/"devel"/".worktrees"
+    # symlink escape - must always run and fail loudly if broken
+    wt_base = home/"devel"/".worktrees"
     wt_base.mkdir(parents=True, exist_ok=True)
     outside = tmp_path/"outside"; outside.mkdir()
-    link = wt_base/"link"; 
-    try:
-        link.symlink_to(outside)
-    except: pass
-    if link.exists():
-        r4 = sandbox_git_at(repo, env, "worktree","add",str(link/"escape"),"-b","feat/y","HEAD")
-        assert r4.returncode==1
-        assert "outside allowed worktree root" in r4.stderr
+    link = wt_base/"link"
+    link.symlink_to(outside)
+    r4 = sandbox_git_at(repo, env, "worktree","add",str(link/"escape"),"-b","feat/y","HEAD")
+    assert r4.returncode==1
+    assert "outside allowed worktree root" in r4.stderr
     r5 = sandbox_git_at(repo, env, "worktree","add","-f",str(home/"devel"/".worktrees"/"app4"/"feat-x"),"-b","feat/x","HEAD")
     assert r5.returncode==1
     assert "refusing forced worktree add" in r5.stderr
@@ -1948,6 +1945,26 @@ def test_guarded_worktree_passthrough_confinement_protected_branch_and_dotfiles_
     ok_path = str(home/"devel"/".worktrees"/"app4"/"detach-ok")
     r8 = sandbox_git_at(repo, env, "worktree","add","--detach",ok_path,"HEAD")
     assert r8.returncode==0, r8.stderr
+    # F8a additional assertions
+    for extra_args, frag in [
+        ([allowed, "-bmain", "HEAD"], "protected/significant branch"),
+        ([allowed, "-Bmain", "HEAD"], "protected/significant branch"),
+        (["-fd", str(home/"devel"/".worktrees"/"app4"/"feat-fd"), "HEAD"], "refusing forced worktree add"),
+        (["--forc", str(home/"devel"/".worktrees"/"app4"/"feat-forc"), "HEAD"], "refusing forced worktree add"),
+    ]:
+        rr = sandbox_git_at(repo, env, "worktree","add",*extra_args)
+        assert rr.returncode==1, rr.stderr
+        assert frag in rr.stderr, rr.stderr
+    # worktree move confinement
+    existing_wt = Path(r8.stdout.strip().splitlines()[-1]) if r8.stdout.strip() else Path(ok_path)
+    # pick a wt that exists - use ok_path
+    move_outside = str(tmp_path/"move-outside")
+    rm = sandbox_git_at(repo, env, "worktree","move", ok_path, move_outside)
+    assert rm.returncode==1
+    assert "outside allowed worktree root" in rm.stderr
+    move_confined = str(home/"devel"/".worktrees"/"app4"/"move-ok")
+    rm2 = sandbox_git_at(repo, env, "worktree","move", ok_path, move_confined)
+    assert rm2.returncode==0, rm2.stderr
 
 @pytest.mark.binary("sandbox-git")
 def test_expectation_gate_works_inside_linked_worktree(tmp_path: Path):
