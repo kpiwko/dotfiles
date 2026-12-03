@@ -19,14 +19,12 @@ permissions. Unbounded untracked scans (`status -u`) across `$HOME` are
 suppressed, so provide a pathspec when checking untracked files, for example
 `sandbox-git status -- <path>`.
 
-1. Inspect status, current branch, tracking configuration, and remotes.
+1. Inspect status, current branch, tracking configuration, remotes, and `sandbox-git worktree list`.
 2. Preserve existing user work. Preserve dirty and untracked work; never
    discard, reset, clean, stash, or overwrite it without explicit approval.
 3. Determine the intended base remote and branch from parent instructions or
    strong repository evidence. Never assume `origin/main` only because it exists.
-4. Prefer `sandbox-git start-branch <branch> [base] [remote]` when creating a
-   fresh branch from a fetched base. It fetches first and lets Git refuse rather
-   than overwriting conflicting local or untracked files.
+4. For isolated project work from a primary checkout, prefer `sandbox-git start-worktree <branch> [base] [remote]` (creating under `~/devel/.worktrees/<rel-repo-path>/<branch-slug>`); inside an already-dedicated worktree or in `$HOME` dotfiles, use `sandbox-git start-branch <branch> [base] [remote]`. It fetches first and lets Git refuse rather than overwriting conflicting local or untracked files. Never create linked worktrees against `~/.dotfiles`; in nested multi-repo workspaces, target the nested repository directory rather than the non-git parent. Never use native `worktree_create`/`session.move` or Superpowers `using-git-worktrees`.
 5. Prefer `sandbox-git sync-base [base] [remote]` to rebase an active feature
    branch onto a freshly fetched base.
 6. Before reusing a feature branch, verify any associated PR/MR state and check
@@ -49,6 +47,8 @@ finishing a task does not require them: do not create branches, rebase, or
 delete anything unless the assignment explicitly requests that scope. A
 refusal from a non-destructive command is an observed outcome to report, not
 a signal to escalate or clean up.
+
+For linked-worktree return-to-base, do not switch to a base branch held by the primary checkout; worktree removal is approval-gated cleanup.
 
 Return ambiguous base/remote/review state or rebase conflicts to the
 orchestrator rather than guessing.
