@@ -4,6 +4,8 @@ from pathlib import Path
 import pytest
 from conftest import ROOT
 
+pytestmark = pytest.mark.binary("wt-resolve")
+
 WT_ZSH = ROOT / ".config" / "zsh" / "20-aliases.zsh"
 
 def run_wt(home: Path, cwd: Path, args: list[str], env_extra: dict[str,str]|None=None, shim_path: Path|None=None):
