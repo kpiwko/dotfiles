@@ -1044,3 +1044,54 @@ def test_reviewer_no_duplicate_review_for_unchanged_revision() -> None:
         "A relevant fix, an unclosed finding, or changed acceptance criteria",
     ):
         assert phrase in section, phrase
+# --- PR1 regression tests ---
+def _resolve_generic(rules, action, resource):
+    eff=None
+    for a,r,e in rules:
+        if a!=action: continue
+        pat=r.strip('"')
+        if pat==resource or (pat.endswith('*') and fnmatch.fnmatchcase(resource, pat)) or (pat=='*' and True):
+            eff=e
+    return eff
+
+def test_worker_guarded_publish_allow():
+    rules=frontmatter_permission_rules(WORKER)
+    base="sandbox-git --expect-root /Users/kpiwko --expect-head 0000000000000000000000000000000000000000 --expect-branch feat/x --expect-upstream none --expect-destination origin:refs/heads/feat/x --expect-push-url git@example --check-only publish origin"
+    assert resolve_permission(rules, base)=="allow"
+    assert resolve_permission(rules, "sandbox-git --expect-root /Users/kpiwko --expect-branch feat/x publish origin")=="allow"
+    assert resolve_permission(rules, "sandbox-git --expect-root /Users/kpiwko push origin")=="ask"
+
+def test_worker_cat_redirection():
+    rules=frontmatter_permission_rules(WORKER)
+    assert resolve_permission(rules, "cat /tmp/log.txt")=="allow"
+    assert resolve_permission(rules, "cat > /tmp/out.txt")=="ask"
+    assert resolve_permission(rules, "cat >> /tmp/out.txt")=="ask"
+
+def test_new_destructive_variants_worker_and_zweistein():
+    for txt in (WORKER, ZWEISTEIN):
+        rules=frontmatter_permission_rules(txt)
+        for cmd in ["sandbox-git branch --delete foo","sandbox-git branch -M a b","sandbox-git branch -f a","sandbox-git branch --force a","sandbox-git commit -a --amend","sandbox-git checkout -- file.py","sandbox-git switch -f main","sandbox-git switch --force main"]:
+            assert resolve_permission(rules, cmd)=="ask", (txt[:10], cmd)
+    zrules=frontmatter_permission_rules(ZWEISTEIN)
+    for cmd in ["sandbox-git checkout --force foo","sandbox-git checkout -B foo","sandbox-git switch -C foo","sandbox-git switch --discard-changes foo"]:
+        assert resolve_permission(zrules, cmd)=="ask", cmd
+
+def test_dotfiles_blocked():
+    for txt in (WORKER, ZWEISTEIN):
+        rules=frontmatter_permission_rules(txt)
+        for res in [".dotfiles",".dotfiles/HEAD","/Users/kpiwko/.dotfiles","/Users/kpiwko/.dotfiles/config"]:
+            assert _resolve_generic(rules,"read",res)=="deny", res
+            assert _resolve_generic(rules,"edit",res)=="deny", res
+        assert _resolve_generic(rules,"edit",".config/foo.txt")=="allow"
+
+def test_worker_execute_denied():
+    rules=frontmatter_permission_rules(WORKER)
+    assert _resolve_generic(rules,"execute","*")=="deny"
+
+def test_no_duplicate_rules():
+    for txt in (WORKER, ZWEISTEIN):
+        rules=frontmatter_permission_rules(txt)
+        seen=set()
+        for a,r,e in rules:
+            assert (a,r) not in seen, (a,r)
+            seen.add((a,r))
