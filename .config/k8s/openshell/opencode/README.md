@@ -15,7 +15,7 @@ and deleting it is the documented reset.
 | Path | Purpose |
 | --- | --- |
 | `sandbox-policy.yaml` | Deny-by-default egress policy, hard Landlock requirement |
-| `opencode.json` | Minimal sandbox OpenCode config (one provider, one OTEL plugin) |
+| `opencode.json` | Minimal sandbox OpenCode config (one provider, one OTEL plugin; exposes `agentgateway/worker` "Worker (Muse)" with `reasoning_effort: low` alongside default `agentgateway/illusionist`) |
 | `create-sandbox.sh` | Precondition checks, create, config upload, binary-path verification |
 
 ## Posture
@@ -80,10 +80,10 @@ The default name is `opencode-dev`; use `--name` for a second sandbox:
 ~/.config/k8s/openshell/opencode/create-sandbox.sh --name opencode-scratch
 ```
 
-`create-sandbox.sh [--name NAME] [--gateway-endpoint URL]` does the following, in order:
+`create-sandbox.sh [--name NAME] [--gateway-endpoint URL] [--config PATH]` does the following, in order:
 
 1. **Preconditions, before any cluster contact.** The policy and config files
-   exist next to the script, `AGENTGATEWAY_API_KEY` is non-empty, and the CLI was
+   exist next to the script (`--config PATH` overrides `opencode.json` with a caller-supplied file, validated before any cluster contact; defaults to `opencode.json` next to the script), `AGENTGATEWAY_API_KEY` is non-empty, and the CLI was
    found. A missing input fails here, cheaply, instead of mid-create.
 2. **Refuses an existing name.** A name already taken is reported with the
    delete command; the script never creates a second sandbox silently and never
@@ -319,12 +319,13 @@ and then fails to resolve any model — verified in a live sandbox.
 
 | Property | Value |
 | --- | --- |
-| Image | `ghcr.io/kpiwko/opencode-sandbox@sha256:1f13a548cd5e4d8e467a1328607efdfccd20cc31155356a70340cab96988edd6` |
+| Image | `ghcr.io/kpiwko/opencode-sandbox@sha256:98e59336738190566517870f425ec5c5be9ed8bf853cbe2482739a54bdb34de6` |
 | Base | Red Hat UBI9 (`registry.access.redhat.com/ubi9/ubi`), pinned by digest |
 | OpenCode | `2.4.1`, installed at `/usr/local/bin/opencode` |
 | OTEL plugin | `2.1.0`, baked in at `/usr/local/share/opencode/plugins/opencode-plugin-otel` |
 | Workdir | `/sandbox`; the image declares `USER sandbox` (uid 998) for native runs |
 | Platforms | `linux/amd64`, `linux/arm64` |
+| Extras | `pytest` (`9.2.0`) available on `PATH` |
 
 One surprise worth knowing when debugging: OpenShell does **not** run the image as
 its declared user. In a live sandbox `id -u` is `10001`, not `998`, and OpenCode
