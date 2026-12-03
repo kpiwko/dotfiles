@@ -985,7 +985,6 @@ def test_zweistein_worktree_permissions_match_safety_boundary() -> None:
     rules = frontmatter_permission_rules(ZWEISTEIN)
     assert resolve_permission(rules, "sandbox-git start-worktree feat/x") == "allow"
     assert resolve_permission(rules, "sandbox-git worktree list") == "allow"
-    assert resolve_permission(rules, "sandbox-git publish") == "allow"
     for cmd in ("sandbox-git worktree add /tmp/x feat/a", "sandbox-git worktree remove /tmp/x", "sandbox-git worktree prune", "sandbox-git worktree move /tmp/a /tmp/b", "sandbox-git worktree unlock /tmp/x"):
         assert resolve_permission(rules, cmd) == "ask", cmd
 

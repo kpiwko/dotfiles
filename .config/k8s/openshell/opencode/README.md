@@ -317,7 +317,7 @@ pointer file references a host path outside Linux/Landlock and must never share 
 writable `.git` common directory across the sandbox boundary. The future
 repo-in-sandbox stage will materialize a self-contained Git checkout (via
 `git bundle`/offline clone) into `/sandbox`, run offline local Git
-(`sandbox-git --no-fetch`) under deny-by-default egress, and transfer commits back
+(`sandbox-git start-branch --no-fetch` / `sandbox-git start-worktree --no-fetch`) under deny-by-default egress, and transfer commits back
 into the matching host worktree for host-side `sandbox-git publish`.
 
 ## Workload image

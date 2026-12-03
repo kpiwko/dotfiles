@@ -2,6 +2,7 @@ emulate -L zsh 2>/dev/null || true
 
 _wt_parse_porcelain() {
   emulate -L zsh
+  _WT_PORCELAIN_PATHS=(); _WT_PORCELAIN_BRANCHES=(); _WT_PORCELAIN_PRIMARY=""
   local repo="$1"
   local -a p_paths=() p_branches=() p_bare=()
   local cur_path="" cur_branch="" cur_bare=0 cur_detached=0
@@ -248,7 +249,7 @@ _wt_workspace_mode() {
   emulate -L zsh
   local cwd_real="${PWD:A}"
   local -a repos=()
-  local d
+  local d r j
   for d in "$cwd_real"/*(/N); do
     [[ -e "$d/.git" ]] && repos+=("$d")
   done
@@ -329,8 +330,8 @@ _wt_workspace_mode() {
     local -a all_paths=() all_branches=() all_repos=()
     local r
     for r in "${repos[@]}"; do
-      _wt_parse_porcelain "$r"
-      local j
+      _wt_parse_porcelain "$r" || continue
+      (( ${#_WT_PORCELAIN_PATHS[@]} > 0 )) || continue
       for j in {1..${#_WT_PORCELAIN_PATHS[@]}}; do
         [[ "${_WT_PORCELAIN_BARE[$j]}" == 1 ]] && continue
         all_paths+=("${_WT_PORCELAIN_PATHS[$j]}")
@@ -365,10 +366,9 @@ _wt_workspace_mode() {
   # if fzf
   if command -v fzf >/dev/null 2>&1 && { [[ -t 0 && -t 1 ]] || [[ -n "${WT_FORCE_FZF:-}" ]] }; then
     local -a lines=()
-    local r
     for r in "${repos[@]}"; do
-      _wt_parse_porcelain "$r"
-      local j
+      _wt_parse_porcelain "$r" || continue
+      (( ${#_WT_PORCELAIN_PATHS[@]} > 0 )) || continue
       for j in {1..${#_WT_PORCELAIN_PATHS[@]}}; do
         [[ "${_WT_PORCELAIN_BARE[$j]}" == 1 ]] && continue
         local br="${_WT_PORCELAIN_BRANCHES[$j]:-(detached)}"
@@ -385,10 +385,9 @@ _wt_workspace_mode() {
   if [[ -t 0 && -t 1 ]]; then
     # numbered
     local -a all_lines=()
-    local r
     for r in "${repos[@]}"; do
-      _wt_parse_porcelain "$r"
-      local j
+      _wt_parse_porcelain "$r" || continue
+      (( ${#_WT_PORCELAIN_PATHS[@]} > 0 )) || continue
       for j in {1..${#_WT_PORCELAIN_PATHS[@]}}; do
         [[ "${_WT_PORCELAIN_BARE[$j]}" == 1 ]] && continue
         local br="${_WT_PORCELAIN_BRANCHES[$j]:-(detached)}"
@@ -408,10 +407,9 @@ _wt_workspace_mode() {
     return 1
   fi
   # non-interactive tabular
-  local r
   for r in "${repos[@]}"; do
-    _wt_parse_porcelain "$r"
-    local j
+    _wt_parse_porcelain "$r" || continue
+    (( ${#_WT_PORCELAIN_PATHS[@]} > 0 )) || continue
     for j in {1..${#_WT_PORCELAIN_PATHS[@]}}; do
       [[ "${_WT_PORCELAIN_BARE[$j]}" == 1 ]] && continue
       local br="${_WT_PORCELAIN_BRANCHES[$j]:-(detached)}"

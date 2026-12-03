@@ -116,9 +116,6 @@ permissions:
     resource: "sandbox-git worktree list*"
     effect: allow
   - action: shell
-    resource: "sandbox-git publish*"
-    effect: allow
-  - action: shell
     resource: "sandbox-git push"
     effect: allow
   - action: shell

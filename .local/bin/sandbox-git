@@ -936,7 +936,9 @@ def start_worktree(git: list[str], args: list[str]) -> None:
         args = args[1:]
     if not 1 <= len(args) <= 3:
         fail("usage: sandbox-git start-worktree [--no-fetch] <branch> [base] [remote]")
-    branch = args[0]
+    branch = normalize_branch(args[0])
+    if not validate_branch_name(branch):
+        fail(f"invalid branch name '{branch}'")
     home = Path.home().resolve()
     dotfiles = home / ".dotfiles"
     cwd = Path.cwd().resolve()
@@ -945,8 +947,6 @@ def start_worktree(git: list[str], args: list[str]) -> None:
             fail("refusing linked worktree against ~/.dotfiles; use start-branch instead")
         fail("not a Git repository; run inside the target nested repository")
     ensure_repo(git)
-    if not validate_branch_name(branch):
-        fail(f"invalid branch name '{branch}'")
     remote = args[2] if len(args) >= 3 else "origin"
     explicit_remote = len(args) >= 3
     protected_default = local_default_branch(git, remote) if no_fetch else default_branch(git, remote)
@@ -987,53 +987,124 @@ def guard_worktree_command(git: list[str], args: list[str]) -> None:
         if is_dotfiles_repo(git):
             fail("refusing mutating worktree operation against ~/.dotfiles")
     if sub == "add":
-        # Parse options
-        opts_with_val = {"-b", "-B", "--reason"}
+        allowed_long_flags = {"--detach","--no-track","--track","--orphan","--lock","--checkout","--no-checkout","--guess-remote","--no-guess-remote","--relative-paths","--no-relative-paths","--quiet"}
         dest = None
         branch_opt = None
         detach = False
-        # Collect positionals after sub
-        # Parse sequentially
-        j = sub_idx + 1
         positionals: list[str] = []
+        j = sub_idx + 1
+        end_opts = False
         while j < len(args):
             a = args[j]
+            if end_opts:
+                positionals.append(a); j+=1; continue
             if a == "--":
-                positionals.extend(args[j + 1 :])
-                break
-            if a.startswith("-"):
-                if a in ("-f", "--force"):
+                end_opts=True; j+=1; continue
+            if a.startswith("--"):
+                # force prefix check
+                if a == "--force" or a.startswith("--force=") or "--force" in ("--force","--f","--fo","--for","--forc") and a in ("--force","--f","--fo","--for","--forc"):
+                    # need proper prefix test
+                    pass
+                # generic prefix of --force
+                if a == "--force" or a.startswith("--force="):
                     fail("refusing forced worktree add")
-                if a in ("--detach", "-d"):
-                    detach = True
-                if a.startswith("--") and "=" in a:
-                    opt, val = a.split("=", 1)
-                    if opt in ("--force",):
+                is_force_prefix = False
+                for pf in ("--f","--fo","--for","--forc","--force"):
+                    if a == pf or a.startswith(pf+"="):
+                        is_force_prefix=True; break
+                if is_force_prefix:
+                    fail("refusing forced worktree add")
+                if "=" in a:
+                    opt, val = a.split("=",1)
+                    if opt == "--reason":
+                        j+=1; continue
+                    if opt in allowed_long_flags:
+                        if opt == "--detach": detach=True
+                        j+=1; continue
+                    fail(f"unsupported option '{opt}' in guarded worktree add")
+                else:
+                    if a == "--reason":
+                        if j+1 >= len(args): fail("unsupported option '--reason' in guarded worktree add")
+                        j+=2; continue
+                    if a in allowed_long_flags:
+                        if a == "--detach": detach=True
+                        j+=1; continue
+                    fail(f"unsupported option '{a}' in guarded worktree add")
+            elif a.startswith("-") and len(a)>1:
+                # short cluster
+                k=1
+                consumed=False
+                while k < len(a):
+                    ch=a[k]
+                    if ch == "f":
                         fail("refusing forced worktree add")
-                    if opt in opts_with_val:
-                        if opt in ("-b", "-B"):
-                            branch_opt = val
-                    # combined like --reason=val handled
-                elif a in opts_with_val:
-                    if j + 1 < len(args):
-                        if a in ("-b", "-B"):
-                            branch_opt = args[j + 1]
-                        j += 1
-                j += 1
-                continue
+                    elif ch == "d":
+                        detach=True; k+=1; continue
+                    elif ch in ("b","B"):
+                        if k+1 < len(a):
+                            branch_opt=a[k+1:]; k=len(a); break
+                        else:
+                            if j+1 >= len(args): fail(f"unsupported option '-{ch}' in guarded worktree add")
+                            branch_opt=args[j+1]; j+=1; k+=1; break
+                    elif ch == "q":
+                        k+=1; continue
+                    else:
+                        fail(f"unsupported option '-{ch}' in guarded worktree add")
+                j+=1; continue
             else:
-                positionals.append(a)
-                j += 1
+                positionals.append(a); j+=1
         if positionals:
-            dest = positionals[0]
+            dest=positionals[0]
         if dest:
             assert_confined_worktree_path(Path(dest), worktree_root_base())
-        to_check = branch_opt
-        if not to_check and not detach and len(positionals) >= 2:
-            to_check = positionals[1]
+        to_check=branch_opt
+        if not to_check and not detach and len(positionals)>=2:
+            to_check=positionals[1]
         if to_check:
+            to_check=normalize_branch(to_check)
             if is_protected(to_check, local_default_branch(git)):
                 fail(f"refusing to create protected/significant branch '{to_check}'")
+    if sub == "move":
+        j=sub_idx+1
+        end_opts=False
+        positionals=[]
+        while j < len(args):
+            a=args[j]
+            if end_opts:
+                positionals.append(a); j+=1; continue
+            if a == "--":
+                end_opts=True; j+=1; continue
+            if a.startswith("--"):
+                if a == "--force" or a.startswith("--force="):
+                    fail("refusing forced worktree move")
+                is_force_prefix=False
+                for pf in ("--f","--fo","--for","--forc","--force"):
+                    if a == pf or a.startswith(pf+"="):
+                        is_force_prefix=True; break
+                if is_force_prefix:
+                    fail("refusing forced worktree move")
+                # allow only known? fail closed on unknown --* for move
+                if a not in ("--force",):
+                    # allow no other long options for move, fail closed
+                    if "=" in a:
+                        fail(f"unsupported option '{a.split('=',1)[0]}' in guarded worktree move")
+                    else:
+                        fail(f"unsupported option '{a}' in guarded worktree move")
+            elif a.startswith("-") and len(a)>1:
+                # short cluster: check for f
+                for ch in a[1:]:
+                    if ch=="f":
+                        fail("refusing forced worktree move")
+                    else:
+                        fail(f"unsupported option '-{ch}' in guarded worktree move")
+                j+=1; continue
+            else:
+                positionals.append(a); j+=1
+                continue
+            j+=1
+        if len(positionals) < 2 or not positionals[1].strip():
+            fail("refusing worktree move: missing destination")
+        assert_confined_worktree_path(Path(positionals[1]), worktree_root_base())
 
 
 def sync_base(git: list[str], args: list[str]) -> None:
