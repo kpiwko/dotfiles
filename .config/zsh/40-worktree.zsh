@@ -2,7 +2,7 @@ emulate -L zsh 2>/dev/null || true
 
 _wt_parse_porcelain() {
   emulate -L zsh
-  _WT_PORCELAIN_PATHS=(); _WT_PORCELAIN_BRANCHES=(); _WT_PORCELAIN_PRIMARY=""
+  _WT_PORCELAIN_PATHS=(); _WT_PORCELAIN_BRANCHES=(); _WT_PORCELAIN_BARE=(); _WT_PRIMARY_ROOT=""
   local repo="$1"
   local -a p_paths=() p_branches=() p_bare=()
   local cur_path="" cur_branch="" cur_bare=0 cur_detached=0
@@ -267,8 +267,8 @@ _wt_workspace_mode() {
     done
     if [[ -n "$matched_repo" ]]; then
       if [[ $# -eq 1 ]]; then
-        # if single worktree, cd to repo
-        _wt_parse_porcelain "$matched_repo"
+        _wt_parse_porcelain "$matched_repo" || return 1
+        (( ${#_WT_PORCELAIN_PATHS[@]} > 0 )) || return 1
         local cnt=0
         local i
         for i in {1..${#_WT_PORCELAIN_PATHS[@]}}; do
@@ -285,8 +285,8 @@ _wt_workspace_mode() {
       else
         # delegate to repo mode: wt <repo> <query|-|root>
         local subquery="$2"
-        # temporarily cd logic: we parse that repo
-        _wt_parse_porcelain "$matched_repo"
+        _wt_parse_porcelain "$matched_repo" || return 1
+        (( ${#_WT_PORCELAIN_PATHS[@]} > 0 )) || return 1
         local primary="$_WT_PRIMARY_ROOT"
         if [[ "$subquery" == "-" || "$subquery" == "root" ]]; then
           builtin cd -- "$primary"
