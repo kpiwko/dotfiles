@@ -308,6 +308,18 @@ This stage deliberately excludes, and its config contains none of:
 Live validation of the acceptance checks is a separate operator step; this
 directory ships configuration and procedure only.
 
+## Future repository stage contract (worktree compatibility)
+
+See `~/.config/dotfiles/docs/adr/0001-git-worktrees-and-openshell-boundary.md`.
+A host linked worktree (`~/devel/.worktrees/...`) is the 1:1 host counterpart for
+a future per-task sandbox, and is **never** uploaded directly because its `.git`
+pointer file references a host path outside Linux/Landlock and must never share a
+writable `.git` common directory across the sandbox boundary. The future
+repo-in-sandbox stage will materialize a self-contained Git checkout (via
+`git bundle`/offline clone) into `/sandbox`, run offline local Git
+(`sandbox-git --no-fetch`) under deny-by-default egress, and transfer commits back
+into the matching host worktree for host-side `sandbox-git publish`.
+
 ## Workload image
 
 The sandbox runs `ghcr.io/kpiwko/opencode-sandbox`, built in a separate

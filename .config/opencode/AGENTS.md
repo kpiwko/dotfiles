@@ -24,6 +24,7 @@ Read the narrowest document before changing an area:
 | OpenShell sandbox for OpenCode | `~/.config/k8s/openshell/opencode/README.md` |
 | Caddy reverse proxy and TLS | `~/.config/caddy/README.md` |
 | Top-level setup and roles | `~/.config/dotfiles/README.md` |
+| Dotfiles ADRs | `~/.config/dotfiles/docs/adr/` |
 
 These documents are repository state. Keep them current instead of relying on
 session history.
@@ -43,3 +44,12 @@ This applies in every repository, including `$HOME` and `devel/*`: do not create
 `docs/plans/` or `docs/superpowers/` in a project, and do not treat a plan as
 repository history. Plans that must be durable as project knowledge belong in a
 design document or ADR the team chose to keep, not in a session artifact.
+
+## Git worktrees
+
+- Canonical layout: `~/devel/.worktrees/<rel-repo-path>/<branch-slug>` (fallback `<repo-name>/<branch-slug>` for repositories outside `~/devel`; overridable via `SANDBOX_GIT_WORKTREE_ROOT`).
+- Single interface: `sandbox-git start-worktree` — do not use OpenCode native `worktree_create`/`worktree_remove`/`session.move` or Superpowers `using-git-worktrees`.
+- `~/.dotfiles` (`$HOME`) remains single-worktree (`sandbox-git start-branch`); isolated/parallel/OpenShell dotfiles work uses a standalone clone under `~/devel/`.
+- Multi-repo workspaces without a root `.git` (e.g. `~/devel/project/dependency-a`): invoke `sandbox-git` inside the target nested repository, never the non-git parent.
+- Interactive navigation in the shell uses the Zsh `wt` helper (`~/.config/zsh/40-worktree.zsh`, no `wt-open`, depth-1 workspace listing, refuses `$HOME`).
+- See `~/.config/dotfiles/docs/adr/0001-git-worktrees-and-openshell-boundary.md` for the full boundary contract.
