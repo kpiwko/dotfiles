@@ -131,8 +131,7 @@ The main rule is: same checkout and a different AI conversation or task means
 an OpenCode session/tab (`Ctrl+n` / `session.new`, switched with `Ctrl+Tab` or
 `Ctrl+Shift+Tab`). A different checkout, worktree, or environment means a
 Zellij tab/session (`Alt+1/2/3`, `Alt+d`, or `Alt+r`). A Zellij tab per worktree
-is created via `sandbox-git start-worktree`; interactive switching uses the Zsh
-`wt` helper — both for dedicated worktree tabs and for multi-session repo tabs
+is created via `sandbox-git start-worktree`; interactive switching uses `~/.local/bin/wt-resolve` via `wt()` in `~/.config/zsh/20-aliases.zsh` — both for dedicated worktree tabs and for multi-session repo tabs
 with a bottom `debug` pane. OpenCode native `worktree_create`/`session.move` are
 deliberately not used because they bypass `sandbox-git` guards and desync Zellij
 `cwd` scope.

@@ -51,5 +51,5 @@ design document or ADR the team chose to keep, not in a session artifact.
 - Single interface: `sandbox-git start-worktree` — do not use OpenCode native `worktree_create`/`worktree_remove`/`session.move` or Superpowers `using-git-worktrees`.
 - `~/.dotfiles` (`$HOME`) remains single-worktree (`sandbox-git start-branch`); isolated/parallel/OpenShell dotfiles work uses a standalone clone under `~/devel/`.
 - Multi-repo workspaces without a root `.git` (e.g. `~/devel/project/dependency-a`): invoke `sandbox-git` inside the target nested repository, never the non-git parent.
-- Interactive navigation in the shell uses the Zsh `wt` helper (`~/.config/zsh/40-worktree.zsh`, no `wt-open`, depth-1 workspace listing, refuses `$HOME`).
+- Interactive navigation in the shell uses `~/.local/bin/wt-resolve` + thin `wt()` in `~/.config/zsh/20-aliases.zsh` (no `wt-open`, depth-1 workspace listing, refuses `$HOME`).
 - See `~/.config/dotfiles/docs/adr/0001-git-worktrees-and-openshell-boundary.md` for the full boundary contract.

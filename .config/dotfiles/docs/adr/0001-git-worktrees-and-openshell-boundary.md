@@ -113,5 +113,5 @@ The workstation setup imposes four structural constraints that an ad-hoc Git wor
 1. **Persist this ADR** at `~/.config/dotfiles/docs/adr/0001-git-worktrees-and-openshell-boundary.md`.
 2. **`~/.local/bin/sandbox-git`**: Fix `git_base()` for `HOME` without `~/.dotfiles`; guard mutating `worktree` subcommands; implement `start-worktree` and `--no-fetch` offline mode; cover with offline tests in `tests/test_sandbox_git.py`.
 3. **Agent permissions and instructions**: Harden `worker.md` and `zweistein.md` worktree permissions; update `AGENTS.md`, `README.md`, `orchestrator.md`, `planner.md`, `init-change`, and `publish-change`; verify with `tests/test_git_workflow_contracts.py`.
-4. **Shell helper (`wt`)**: Add `~/.config/zsh/40-worktree.zsh` with `--git-common-dir` repo scoping, depth-1 `*/.git` workspace listing, and `$HOME` refusal; test with `tests/test_wt_zsh.py`.
+4. **Shell helper (`wt`)**: Provide `~/.local/bin/wt-resolve` + thin `wt()` in `~/.config/zsh/20-aliases.zsh` with `--git-common-dir` repo scoping, depth-1 `*/.git` workspace listing, and `$HOME` refusal; test with `tests/test_wt_zsh.py`.
 5. **OpenShell stage**: Keep `create-sandbox.sh`, `sandbox-policy.yaml`, and `opencode.json` unchanged in this wave; document the forward contract in `~/.config/k8s/openshell/opencode/README.md`.

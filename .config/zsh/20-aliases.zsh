@@ -15,6 +15,17 @@ markedit() {
   open -a MarkEdit "$@"
 }
 
+# Navigate Git worktrees via ~/.local/bin/wt-resolve
+wt() {
+  local out
+  out="$(wt-resolve "$@")" || return $?
+  if [[ "$out" == $'CD\t'* ]]; then
+    builtin cd -- "${out#CD$'\t'}"
+  elif [[ -n "$out" ]]; then
+    print -r -- "$out"
+  fi
+}
+
 
 
 
