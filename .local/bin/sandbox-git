@@ -1001,11 +1001,6 @@ def guard_worktree_command(git: list[str], args: list[str]) -> None:
             if a == "--":
                 end_opts=True; j+=1; continue
             if a.startswith("--"):
-                # force prefix check
-                if a == "--force" or a.startswith("--force=") or "--force" in ("--force","--f","--fo","--for","--forc") and a in ("--force","--f","--fo","--for","--forc"):
-                    # need proper prefix test
-                    pass
-                # generic prefix of --force
                 if a == "--force" or a.startswith("--force="):
                     fail("refusing forced worktree add")
                 is_force_prefix = False
@@ -1033,7 +1028,6 @@ def guard_worktree_command(git: list[str], args: list[str]) -> None:
             elif a.startswith("-") and len(a)>1:
                 # short cluster
                 k=1
-                consumed=False
                 while k < len(a):
                     ch=a[k]
                     if ch == "f":
@@ -1060,6 +1054,9 @@ def guard_worktree_command(git: list[str], args: list[str]) -> None:
         to_check=branch_opt
         if not to_check and not detach and len(positionals)>=2:
             to_check=positionals[1]
+        elif not to_check and not detach and len(positionals)==1:
+            # bare single-positional form: git creates branch from path basename
+            to_check=Path(dest).name
         if to_check:
             to_check=normalize_branch(to_check)
             if is_protected(to_check, local_default_branch(git)):

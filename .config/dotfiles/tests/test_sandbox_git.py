@@ -1955,9 +1955,12 @@ def test_guarded_worktree_passthrough_confinement_protected_branch_and_dotfiles_
         rr = sandbox_git_at(repo, env, "worktree","add",*extra_args)
         assert rr.returncode==1, rr.stderr
         assert frag in rr.stderr, rr.stderr
+    # single-positional protected branch (no -b/-B/detach)
+    bare_protected = str(home/"devel"/".worktrees"/"app4"/"develop")
+    rb = sandbox_git_at(repo, env, "worktree","add", bare_protected)
+    assert rb.returncode==1, rb.stderr
+    assert "protected/significant branch" in rb.stderr
     # worktree move confinement
-    existing_wt = Path(r8.stdout.strip().splitlines()[-1]) if r8.stdout.strip() else Path(ok_path)
-    # pick a wt that exists - use ok_path
     move_outside = str(tmp_path/"move-outside")
     rm = sandbox_git_at(repo, env, "worktree","move", ok_path, move_outside)
     assert rm.returncode==1

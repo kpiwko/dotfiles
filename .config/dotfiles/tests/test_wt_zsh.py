@@ -207,6 +207,26 @@ def test_wt_workspace_skips_dangling_git_file(tmp_path: Path):
     assert not any(l.strip() == "" for l in lines)
     assert not any(l.startswith("j=") for l in lines)
 
+def test_wt_stale_globals_not_used_for_broken_repo(tmp_path: Path):
+    home = tmp_path/"home"; home.mkdir()
+    (home/".dotfiles").mkdir()
+    workspace = tmp_path/"ws3"; workspace.mkdir(parents=True)
+    healthy = workspace/"healthy"
+    init_git_repo(healthy)
+    broken = workspace/"broken"
+    broken.mkdir()
+    (broken/".git").write_text("gitdir: /nonexistent/path\n")
+    # populate globals via healthy
+    _, out, err, pwd, ec = run_wt(home, workspace, ["healthy"])
+    assert ec == 0
+    assert pwd == str(healthy)
+    # now broken should fail, not jump to stale primary
+    start_pwd = str(workspace)
+    for args in (["broken", "root"], ["broken"]):
+        _, out, err, pwd, ec = run_wt(home, workspace, args)
+        assert ec == 1, f"{args} should fail: {out} {err}"
+        assert pwd == start_pwd, f"pwd changed on broken {args}: {pwd}"
+
 def test_wt_empty_non_git_dir_fails_cleanly(tmp_path: Path):
     home = tmp_path/"home"; home.mkdir()
     (home/".dotfiles").mkdir()
