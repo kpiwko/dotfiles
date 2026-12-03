@@ -13,6 +13,9 @@ permissions:
   - action: edit
     resource: "/Users/kpiwko/.local/state/opencode/plans/**"
     effect: allow
+  - action: edit
+    resource: ".local/state/opencode/plans/**"
+    effect: allow
   - action: skill
     resource: "*"
     effect: deny
