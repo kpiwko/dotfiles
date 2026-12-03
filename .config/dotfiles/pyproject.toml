@@ -7,6 +7,8 @@ dependencies = []
 [dependency-groups]
 test = [
   "pytest>=9,<10",
+  "pytest-timeout>=2,<3",
+  "pytest-json-report>=1,<2",
   "pyyaml>=6,<7",
 ]
 
@@ -14,10 +16,12 @@ test = [
 package = false
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "evals/agent-workflows/tests"]
+pythonpath = ["evals/agent-workflows"]
 addopts = "-ra"
 markers = [
   "binary(name): test is owned by a .local/bin executable",
   "caddy: caddy configuration/service integration test",
   "k8s: kubernetes manifest test",
+  "live_eval: live behavioral evaluation requiring OpenShell devcluster sandbox and AgentGateway",
 ]

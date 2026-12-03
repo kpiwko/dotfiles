@@ -10,29 +10,7 @@ ROOT = Path(__file__).resolve().parents[3]
 BIN = ROOT / ".local" / "bin"
 
 
-def pytest_addoption(parser: pytest.Parser) -> None:
-    parser.addoption(
-        "--binary",
-        action="append",
-        default=[],
-        help="run only tests owned by the named .local/bin executable; repeatable",
-    )
-
-
-def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    selected = set(config.getoption("--binary"))
-    if not selected:
-        return
-    keep: list[pytest.Item] = []
-    drop: list[pytest.Item] = []
-    for item in items:
-        markers = [m.args[0] for m in item.iter_markers("binary") if m.args]
-        if any(marker in selected for marker in markers):
-            keep.append(item)
-        else:
-            drop.append(item)
-    items[:] = keep
-    config.hook.pytest_deselected(items=drop)
+pytest_collection_modifyitems = None  # handled in root conftest.py
 
 
 @pytest.fixture
