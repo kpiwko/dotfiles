@@ -25,7 +25,7 @@ jobs:
         with:
           python-version: '3.13'
           working-directory: .config/dotfiles
-          enable-cache: true
+          enable-cache: false
       - name: Run tests owned by changed binaries
         shell: bash
         run: |

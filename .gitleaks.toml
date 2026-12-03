@@ -1,0 +1,12 @@
+[allowlist]
+  description = "dotfiles synthetic fixtures and removed dev defaults"
+  paths = [
+    '''\.config/dotfiles/evals/agent-workflows/reviewer-packet-v1/''',
+    '''\.config/dotfiles/tests/test_sandbox_git\.py''',
+    '''\.config/k8s/base/configmap\.yaml''',
+  ]
+  regexes = [
+    '''miniodevpass123''',
+    '''clickhousedevpass123''',
+    '''other:wrongpass@github\.com''',
+  ]
