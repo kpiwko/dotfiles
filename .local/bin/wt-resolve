@@ -73,15 +73,20 @@ def pick_interactive(lines):
             print(f"{idx}) {l}",file=sys.stderr)
         print("select: ",end="",file=sys.stderr,flush=True)
         try:
-            choice=sys.stdin.readline().strip()
-        except: choice=""
+            choice=sys.stdin.readline()
+        except (OSError, EOFError):
+            sys.exit(1)
+        if not choice:
+            sys.exit(1)
+        choice=choice.strip()
         try:
             n=int(choice)
-            if 1<=n<=len(lines):
-                path=lines[n-1].rsplit("\t",1)[-1]
-                print(f"CD\t{path}")
-                sys.exit(0)
-        except: pass
+        except ValueError:
+            sys.exit(1)
+        if 1 <= n <= len(lines):
+            path=lines[n-1].rsplit("\t",1)[-1]
+            print(f"CD\t{path}")
+            sys.exit(0)
         sys.exit(1)
     # non-interactive
     for l in lines:
@@ -105,10 +110,14 @@ def main():
         # repo mode
         parsed,primary=parse_porcelain(cwd)
         if parsed is None:
+            print(f"wt: failed to inspect worktrees for '{cwd}'",file=sys.stderr)
             sys.exit(1)
         # filter bare
         non_bare=[e for e in parsed if not e[2]]
         if args and args[0] in ("-","root"):
+            if not primary:
+                print("wt: no non-bare primary worktree found",file=sys.stderr)
+                sys.exit(1)
             print(f"CD\t{primary}")
             sys.exit(0)
         if not args:
@@ -171,6 +180,7 @@ def main():
             if matched_repo is not None:
                 parsed,primary=parse_porcelain(matched_repo)
                 if parsed is None:
+                    print(f"wt: failed to inspect worktrees for '{matched_repo}'",file=sys.stderr)
                     sys.exit(1)
                 if len(args)==1:
                     non_bare=[e for e in parsed if not e[2]]
@@ -193,6 +203,9 @@ def main():
                 else:
                     subq=args[1]
                     if subq in ("-","root"):
+                        if not primary:
+                            print("wt: no non-bare primary worktree found",file=sys.stderr)
+                            sys.exit(1)
                         print(f"CD\t{primary}")
                         sys.exit(0)
                     filtered=[e for e in parsed if not e[2]]

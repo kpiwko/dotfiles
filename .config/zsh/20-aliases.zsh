@@ -19,7 +19,7 @@ markedit() {
 wt() {
   local out
   out="$(wt-resolve "$@")" || return $?
-  if [[ "$out" == $'CD\t'* ]]; then
+  if [[ "$out" == $'CD\t'* && "$out" != *$'\n'* ]]; then
     builtin cd -- "${out#CD$'\t'}"
   elif [[ -n "$out" ]]; then
     print -r -- "$out"
