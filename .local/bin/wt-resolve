@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+import sys, os, shutil, subprocess
+from pathlib import Path
+
+def parse_porcelain(repo):
+    r=subprocess.run(["git","-C",str(repo),"worktree","list","--porcelain"],capture_output=True,text=True)
+    if r.returncode!=0:
+        return None,None
+    entries=[]
+    cur_path=None;cur_branch="";cur_bare=False
+    primary=None
+    lines=r.stdout.splitlines()
+    lines.append("")
+    for line in lines:
+        if line=="":
+            if cur_path:
+                is_bare=cur_bare
+                entries.append((cur_path,cur_branch,is_bare))
+                if not is_bare and primary is None:
+                    primary=cur_path
+            cur_path=None;cur_branch="";cur_bare=False
+            continue
+        if line.startswith("worktree "):
+            cur_path=line[len("worktree "):]
+        elif line.startswith("branch "):
+            v=line[len("branch "):]
+            if v.startswith("refs/heads/"):
+                cur_branch=v[len("refs/heads/"):]
+            else:
+                cur_branch=v
+        elif line=="detached":
+            cur_branch="(detached)"
+        elif line=="bare":
+            cur_bare=True
+    if not entries:
+        return None,None
+    return entries,primary
+
+def match_query(entries, query):
+    # entries list of (path,branch,bare)
+    # exact match first
+    exact=[]
+    for i,(p,b,_bare) in enumerate(entries):
+        bn=Path(p).name
+        slug=b.replace("/","-")
+        if query==b or query==slug or query==bn:
+            return [i]
+    # substring
+    res=[]
+    for i,(p,b,_bare) in enumerate(entries):
+        bn=Path(p).name
+        slug=b.replace("/","-")
+        if query in b or query in slug or query in bn:
+            res.append(i)
+    return res
+
+def is_tty():
+    return sys.stdin.isatty() and sys.stderr.isatty()
+
+def pick_interactive(lines):
+    # lines: list of str with tab
+    use_fzf=shutil.which("fzf") and (is_tty() or os.environ.get("WT_FORCE_FZF"))
+    if use_fzf:
+        r=subprocess.run(["fzf"],input="\n".join(lines)+"\n",text=True,stdout=subprocess.PIPE,check=False)
+        if r.returncode!=0 or not r.stdout.strip():
+            sys.exit(1)
+        sel=r.stdout.strip().splitlines()[-1]
+        path=sel.rsplit("\t",1)[-1]
+        print(f"CD\t{path}")
+        sys.exit(0)
+    if is_tty():
+        for idx,l in enumerate(lines,1):
+            print(f"{idx}) {l}",file=sys.stderr)
+        print("select: ",end="",file=sys.stderr,flush=True)
+        try:
+            choice=sys.stdin.readline().strip()
+        except: choice=""
+        try:
+            n=int(choice)
+            if 1<=n<=len(lines):
+                path=lines[n-1].rsplit("\t",1)[-1]
+                print(f"CD\t{path}")
+                sys.exit(0)
+        except: pass
+        sys.exit(1)
+    # non-interactive
+    for l in lines:
+        print(l)
+    sys.exit(0)
+
+def main():
+    args=sys.argv[1:]
+    cwd=Path.cwd().resolve()
+    home=Path.home().resolve()
+    dotfiles=(home/".dotfiles").resolve()
+    if cwd==home:
+        print(f"wt: refusing to scan $HOME ({home})",file=sys.stderr)
+        sys.exit(1)
+    if cwd==dotfiles or cwd.is_relative_to(dotfiles):
+        print(f"wt: refusing inside .dotfiles ({dotfiles})",file=sys.stderr)
+        sys.exit(1)
+    # repo mode?
+    r=subprocess.run(["git","-C",str(cwd),"rev-parse","--is-inside-work-tree"],capture_output=True)
+    if r.returncode==0:
+        # repo mode
+        parsed,primary=parse_porcelain(cwd)
+        if parsed is None:
+            sys.exit(1)
+        # filter bare
+        non_bare=[e for e in parsed if not e[2]]
+        if args and args[0] in ("-","root"):
+            print(f"CD\t{primary}")
+            sys.exit(0)
+        if not args:
+            lines=[]
+            for p,b,_ in parsed:
+                if _:
+                    continue
+                label=b if b else "(detached)"
+                lines.append(f"{label}\t{p}")
+            # interactive logic
+            use_fzf=shutil.which("fzf") and (is_tty() or os.environ.get("WT_FORCE_FZF"))
+            if use_fzf or is_tty():
+                pick_interactive(lines)
+            else:
+                for l in lines:
+                    print(l)
+                sys.exit(0)
+        # query
+        query=args[0]
+        # build filtered indices over non-bare? but match over all non-bare
+        filtered=non_bare
+        # map to indices
+        matched=match_query(filtered, query)
+        if not matched:
+            print(f"wt: no worktree matching '{query}'",file=sys.stderr)
+            sys.exit(1)
+        if len(matched)==1:
+            print(f"CD\t{filtered[matched[0]][0]}")
+            sys.exit(0)
+        # multiple
+        use_fzf=shutil.which("fzf") and (is_tty() or os.environ.get("WT_FORCE_FZF"))
+        if use_fzf or is_tty():
+            lines=[]
+            for idx in matched:
+                p,b,_=filtered[idx]
+                label=b if b else "(detached)"
+                lines.append(f"{label}\t{p}")
+            pick_interactive(lines)
+        else:
+            for idx in matched:
+                p,b,_=filtered[idx]
+                print(f"{b}\t{p}",file=sys.stderr)
+            sys.exit(1)
+    else:
+        # workspace mode depth-1
+        repos=[]
+        for child in sorted(cwd.iterdir(),key=lambda x:x.name):
+            if (child/".git").exists():
+                repos.append(child)
+        if not repos:
+            print(f"wt: no repositories found in {cwd}",file=sys.stderr)
+            sys.exit(1)
+        if args:
+            q=args[0]
+            matched_repo=None
+            for d in repos:
+                if d.name==q:
+                    matched_repo=d
+                    break
+            if matched_repo is not None:
+                parsed,primary=parse_porcelain(matched_repo)
+                if parsed is None:
+                    sys.exit(1)
+                if len(args)==1:
+                    non_bare=[e for e in parsed if not e[2]]
+                    if len(non_bare)==1:
+                        print(f"CD\t{non_bare[0][0]}")
+                        sys.exit(0)
+                    # list/interactive
+                    lines=[]
+                    for p,b,_bare in parsed:
+                        if _bare: continue
+                        label=b if b else "(detached)"
+                        lines.append(f"{label}\t{p}")
+                    use_fzf=shutil.which("fzf") and (is_tty() or os.environ.get("WT_FORCE_FZF"))
+                    if use_fzf or is_tty():
+                        pick_interactive(lines)
+                    else:
+                        for l in lines:
+                            print(l)
+                        sys.exit(0)
+                else:
+                    subq=args[1]
+                    if subq in ("-","root"):
+                        print(f"CD\t{primary}")
+                        sys.exit(0)
+                    filtered=[e for e in parsed if not e[2]]
+                    matched=match_query(filtered, subq)
+                    if not matched:
+                        print(f"wt: no worktree matching '{subq}'",file=sys.stderr)
+                        sys.exit(1)
+                    if len(matched)==1:
+                        print(f"CD\t{filtered[matched[0]][0]}")
+                        sys.exit(0)
+                    for idx in matched:
+                        p,b,_=filtered[idx]
+                        print(f"{b}\t{p}",file=sys.stderr)
+                    sys.exit(1)
+            # query across all repos
+            all_entries=[] # (repo_name, path, branch)
+            for d in repos:
+                parsed,primary=parse_porcelain(d)
+                if parsed is None:
+                    continue
+                for p,b,_bare in parsed:
+                    if _bare: continue
+                    all_entries.append((d.name,p,b))
+            # match
+            filtered_paths=[(p,b) for _,p,b in all_entries]
+            # build tuples for match
+            tmp=[(p,b,False) for _,p,b in all_entries]
+            matched=match_query(tmp, q)
+            if not matched:
+                print(f"wt: no worktree matching '{q}'",file=sys.stderr)
+                sys.exit(1)
+            if len(matched)==1:
+                print(f"CD\t{all_entries[matched[0]][1]}")
+                sys.exit(0)
+            for idx in matched:
+                rn,p,b=all_entries[idx]
+                print(f"{b}\t{p}",file=sys.stderr)
+            sys.exit(1)
+        else:
+            # bare workspace
+            all_lines=[]
+            for d in sorted(repos,key=lambda x:x.name):
+                parsed,primary=parse_porcelain(d)
+                if parsed is None:
+                    continue
+                for p,b,_bare in parsed:
+                    if _bare: continue
+                    label=b if b else "(detached)"
+                    all_lines.append(f"{d.name}\t{label}\t{p}")
+            use_fzf=shutil.which("fzf") and (is_tty() or os.environ.get("WT_FORCE_FZF"))
+            if use_fzf or is_tty():
+                pick_interactive(all_lines)
+            else:
+                for l in all_lines:
+                    print(l)
+                sys.exit(0)
+
+if __name__=="__main__":
+    main()
