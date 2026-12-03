@@ -47,6 +47,12 @@ permissions:
     resource: "cat*"
     effect: allow
   - action: shell
+    resource: "cat >*"
+    effect: ask
+  - action: shell
+    resource: "cat >>*"
+    effect: ask
+  - action: shell
     resource: "devcluster-kubectl*"
     effect: allow
   - action: shell
@@ -188,6 +194,12 @@ permissions:
     resource: "sandbox-git publish*"
     effect: allow
   - action: shell
+    resource: "sandbox-git --expect-root*--check-only*"
+    effect: allow
+  - action: shell
+    resource: "sandbox-git --expect-root*publish*"
+    effect: allow
+  - action: shell
     resource: "sandbox-git diff*"
     effect: allow
   - action: shell
@@ -284,6 +296,30 @@ permissions:
     resource: "sandbox-git switch --discard-changes*"
     effect: ask
   - action: shell
+    resource: "sandbox-git branch --delete*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git branch -M*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git branch -f*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git branch --force*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git commit *--amend*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git checkout -- *"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git switch -f*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git switch --force*"
+    effect: ask
+  - action: shell
     resource: "sandbox-git clean*"
     effect: ask
   - action: shell
@@ -332,14 +368,38 @@ permissions:
     resource: "command -v*"
     effect: allow
   - action: shell
-    resource: "which*"
-    effect: allow
-  - action: shell
     resource: "yarn test*"
     effect: allow
   - action: edit
     resource: "*"
     effect: allow
+  - action: edit
+    resource: ".dotfiles"
+    effect: deny
+  - action: edit
+    resource: ".dotfiles/**"
+    effect: deny
+  - action: edit
+    resource: "/Users/kpiwko/.dotfiles"
+    effect: deny
+  - action: edit
+    resource: "/Users/kpiwko/.dotfiles/**"
+    effect: deny
+  - action: read
+    resource: ".dotfiles"
+    effect: deny
+  - action: read
+    resource: ".dotfiles/**"
+    effect: deny
+  - action: read
+    resource: "/Users/kpiwko/.dotfiles"
+    effect: deny
+  - action: read
+    resource: "/Users/kpiwko/.dotfiles/**"
+    effect: deny
+  - action: execute
+    resource: "*"
+    effect: deny
   - action: skill
     resource: "*"
     effect: deny

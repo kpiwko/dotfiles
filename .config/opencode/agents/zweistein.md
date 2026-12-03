@@ -167,11 +167,71 @@ permissions:
     resource: "sandbox-git worktree unlock*"
     effect: ask
   - action: shell
+    resource: "sandbox-git branch --delete*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git branch -M*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git branch -f*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git branch --force*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git commit *--amend*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git checkout --force*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git checkout -B*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git checkout -- *"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git switch --discard-changes*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git switch -C*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git switch -f*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git switch --force*"
+    effect: ask
+  - action: shell
     resource: "rm -rf*"
     effect: deny
   - action: edit
     resource: "*"
     effect: allow
+  - action: edit
+    resource: ".dotfiles"
+    effect: deny
+  - action: edit
+    resource: ".dotfiles/**"
+    effect: deny
+  - action: edit
+    resource: "/Users/kpiwko/.dotfiles"
+    effect: deny
+  - action: edit
+    resource: "/Users/kpiwko/.dotfiles/**"
+    effect: deny
+  - action: read
+    resource: ".dotfiles"
+    effect: deny
+  - action: read
+    resource: ".dotfiles/**"
+    effect: deny
+  - action: read
+    resource: "/Users/kpiwko/.dotfiles"
+    effect: deny
+  - action: read
+    resource: "/Users/kpiwko/.dotfiles/**"
+    effect: deny
   - action: skill
     resource: "*"
     effect: allow
