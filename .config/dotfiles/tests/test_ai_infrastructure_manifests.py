@@ -177,16 +177,13 @@ def test_agentgateway_config_uses_expected_models_and_secret_boundary() -> None:
 
 
 def test_agentgateway_tracing_attributes_correlate_session() -> None:
-    config = (BASE / "agentgateway.yaml").read_text()
-    assert "frontendPolicies:" in config
-    assert "attributes:" in config
-    assert "session.id:" in config
-    assert "opencode.session.id:" in config
-    assert "opencode.parent.session.id:" in config
-    assert "x-session-affinity" in config
-    assert "x-opencode-session" in config
-    assert "x-opencode-session-id" in config
-    assert "x-opencode-parent-session-id" in config
+    import yaml
+    data = yaml.safe_load((BASE / "agentgateway.yaml").read_text())
+    tracing = data["frontendPolicies"]["tracing"]
+    assert tracing["attributes"]["session.id"] == 'coalesce(request.headers["x-session-affinity"], request.headers["x-opencode-session"], request.headers["x-opencode-session-id"])'
+    assert tracing["attributes"]["opencode.session.id"] == 'request.headers["x-opencode-session-id"]'
+    assert tracing["attributes"]["opencode.parent.session.id"] == 'request.headers["x-opencode-parent-session-id"]'
+    assert tracing["policies"]["requestHeaderModifier"]["set"]["x-mlflow-experiment-id"] == "$MLFLOW_EXPERIMENT_ID"
 def test_agentgateway_catalog_uses_agentgateway_provider_ids_for_vertex() -> None:
     catalog = json.loads((BASE / "catalog-overlay.json").read_text())
     agentgateway_yaml = (BASE / "agentgateway.yaml").read_text()

@@ -69,7 +69,7 @@ existing session retains its stored model selection.
 
 ## Deferred OTel plugin root-output fix
 
-The OTel plugin is `@devtheops/opencode-plugin-otel@2.1.0` v2.1.0 (latest verified
+The OTel plugin is pinned to `@devtheops/opencode-plugin-otel@2.1.0` (root-output omission originally verified on v2.0.1 on 2026-10-29; v2.1.0 adds `combineReasoningTokens` without changing root-span output). Previously verified on
 2026-10-29; upstream `main` is also affected and no option or fixed release
 was found). It ends the root `opencode.session` span without `output.value`,
 so MLflow shows a blank response preview on an otherwise SUCCESS trace. The
