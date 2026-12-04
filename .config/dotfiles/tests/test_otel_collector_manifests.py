@@ -184,7 +184,10 @@ def test_otel_collector_traces_pipeline() -> None:
     assert "traces:" in manifest
     assert "receivers: [otlp]" in manifest
     assert "processors: [memory_limiter, transform, batch]" in manifest
-    assert "exporters: [otlphttp/mlflow, debug]" in manifest
+    assert "exporters: [otlphttp/mlflow]" in manifest
+    assert "debug:" not in manifest or "verbosity: detailed" not in manifest
+    # ensure debug exporter not enabled
+    assert "verbosity: detailed" not in manifest
     assert "extensions: [health_check, headers_setter/mlflow]" in manifest
 
 

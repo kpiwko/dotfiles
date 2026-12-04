@@ -92,6 +92,14 @@ export it in the shell, which takes precedence) so AgentGateway spans land in
 experiment 23 as well; a stale value such as `21` will route only AgentGateway
 traffic to the wrong experiment.
 
+
+AgentGateway maps OpenCode's outbound session headers (`x-session-affinity`, `x-opencode-session`, `x-opencode-session-id`, `x-opencode-parent-session-id`) to OTel span attributes (`session.id`, `opencode.session.id`, `opencode.parent.session.id`), which MLflow v3.17.0 maps into `mlflow.trace.session` to correlate OpenCode workflow traces and AgentGateway cost-attributed traces (including subagents) within the same MLflow Session.
+
+Single-`trace_id` joining between `@devtheops/opencode-plugin-otel` and AgentGateway is currently blocked upstream in OpenCode v2 (`anomalyco/opencode#49038`; unmerged fix PR `#61386`) because Effect's `HttpClient` unconditionally overwrites plugin-injected `traceparent` (and appends `b3`) with Effect's internal unexported trace context.
+
+The OTel Collector `debug` exporter is intentionally disabled so prompt/response payloads are not logged to pod logs.
+
+
 The catalog tracks Vertex routes at public Vertex rates. EnMaaS Gemini backups
 mirror the corresponding Vertex rate because EnMaaS serves those Vertex models;
 the EnMaaS-only Muse and DeepSeek routes are free. Add or change an EnMaaS

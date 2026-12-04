@@ -69,7 +69,7 @@ existing session retains its stored model selection.
 
 ## Deferred OTel plugin root-output fix
 
-The OTel plugin is `@devtheops/opencode-plugin-otel` v2.0.1 (latest verified
+The OTel plugin is `@devtheops/opencode-plugin-otel@2.1.0` v2.1.0 (latest verified
 2026-10-29; upstream `main` is also affected and no option or fixed release
 was found). It ends the root `opencode.session` span without `output.value`,
 so MLflow shows a blank response preview on an otherwise SUCCESS trace. The
@@ -82,6 +82,8 @@ fix owner is the upstream plugin, not this setup — do not patch the npm cache
 or add Collector I/O mapping. Track and re-evaluate upstream releases
 periodically. Keep remediation notes under `~/.local/state/opencode/`, not in
 the repository.
+
+Session-level correlation is provided via AgentGateway `frontendPolicies.tracing.attributes` mapping session headers to `mlflow.trace.session`; single-`trace_id` joining is blocked upstream (`anomalyco/opencode#49038`) due to Effect HttpClient overwriting `traceparent`.
 
 This note lives here rather than in `opencode.jsonc` because the dotfiles
 manifest tests parse that file with strict `json.loads`, so it is kept

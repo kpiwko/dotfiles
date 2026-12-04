@@ -175,6 +175,18 @@ def test_agentgateway_config_uses_expected_models_and_secret_boundary() -> None:
     assert "- file: /etc/agentgateway/catalog-overlay.json" in config
 
 
+
+def test_agentgateway_tracing_attributes_correlate_session() -> None:
+    config = (BASE / "agentgateway.yaml").read_text()
+    assert "frontendPolicies:" in config
+    assert "attributes:" in config
+    assert "session.id:" in config
+    assert "opencode.session.id:" in config
+    assert "opencode.parent.session.id:" in config
+    assert "x-session-affinity" in config
+    assert "x-opencode-session" in config
+    assert "x-opencode-session-id" in config
+    assert "x-opencode-parent-session-id" in config
 def test_agentgateway_catalog_uses_agentgateway_provider_ids_for_vertex() -> None:
     catalog = json.loads((BASE / "catalog-overlay.json").read_text())
     agentgateway_yaml = (BASE / "agentgateway.yaml").read_text()
@@ -346,7 +358,7 @@ def test_opencode_agents_reference_only_agentgateway_models() -> None:
     otel_plugin = next(
         plugin
         for plugin in config["plugins"]
-        if isinstance(plugin, dict) and plugin.get("package") == "@devtheops/opencode-plugin-otel"
+        if isinstance(plugin, dict) and plugin.get("package") == "@devtheops/opencode-plugin-otel@2.1.0"
     )
     assert otel_plugin["options"]["tracePropagationProviders"] == [
         "agentgateway",
@@ -383,7 +395,7 @@ def test_telemetry_routes_to_fixed_experiment_23() -> None:
     otel_plugin = next(
         plugin
         for plugin in config["plugins"]
-        if isinstance(plugin, dict) and plugin.get("package") == "@devtheops/opencode-plugin-otel"
+        if isinstance(plugin, dict) and plugin.get("package") == "@devtheops/opencode-plugin-otel@2.1.0"
     )
     assert otel_plugin["options"]["otlpHeaders"] == "x-mlflow-experiment-id=23"
 

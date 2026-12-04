@@ -6,7 +6,7 @@
   "plugins": [
     "superpowers@git+https://github.com/obra/superpowers.git",
     {
-      "package": "@devtheops/opencode-plugin-otel",
+      "package": "@devtheops/opencode-plugin-otel@2.1.0",
       "options": {
         "enabled": true,
         "protocol": "http/protobuf",

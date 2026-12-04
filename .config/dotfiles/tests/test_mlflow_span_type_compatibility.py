@@ -187,7 +187,7 @@ def build_fixture_config(manifest_text: str, helper_host: str) -> str:
     """Copy the real manifest config, rewriting ONLY the exporter endpoint.
 
     The transform statements (cost rules, token mapping), batch metadata_keys,
-    headers_setter strict auth and the debug exporter are preserved verbatim so the
+    headers_setter strict auth preserved verbatim so the
     behavioral run exercises the actual repository pipeline. ``helper_host`` is
     this run's helper container name (DNS-resolvable on the run's network).
     """
