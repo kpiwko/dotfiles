@@ -175,6 +175,43 @@ def test_agentgateway_config_uses_expected_models_and_secret_boundary() -> None:
     assert "- file: /etc/agentgateway/catalog-overlay.json" in config
 
 
+def test_agentgateway_catalog_uses_agentgateway_provider_ids_for_vertex() -> None:
+    catalog = json.loads((BASE / "catalog-overlay.json").read_text())
+    agentgateway_yaml = (BASE / "agentgateway.yaml").read_text()
+
+    assert set(catalog["providers"]) == {"custom", "openai", "anthropic", "gcp.vertex_ai"}
+    assert "vertex" not in catalog["providers"]
+
+    vertex_models = catalog["providers"]["gcp.vertex_ai"]["models"]
+    # Derive canonical IDs from agentgateway.yaml vertex entries.
+    vertex_blocks = re.findall(
+        r"- name: vertex-[^\n]+\n.*?params:\n.*?model:\s*([^\n]+)",
+        agentgateway_yaml,
+        re.DOTALL,
+    )
+    canonical_ids = []
+    for raw in vertex_blocks:
+        raw = raw.strip()
+        if "/" in raw:
+            raw = raw.split("/", 1)[1]
+        canonical_ids.append(raw)
+
+    expected = {
+        "gemini-4-carbon",
+        "gemini-4-neon",
+        "gemini-4-hydrogen",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+    }
+    assert set(canonical_ids) == expected
+
+    for model_id in expected:
+        assert model_id in vertex_models, model_id
+        rates = vertex_models[model_id]["rates"]
+        assert isinstance(rates["input"], str) and rates["input"]
+        assert isinstance(rates["output"], str) and rates["output"]
+
+
 def test_agentgateway_catalog_overlay_and_kustomization() -> None:
     catalog_path = BASE / "catalog-overlay.json"
     catalog = json.loads(catalog_path.read_text())
