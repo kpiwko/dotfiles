@@ -17,8 +17,12 @@ frontendPolicies:
     host: otel-collector.ai-dev.svc.cluster.local:4317
     protocol: grpc
     randomSampling: true
-    policies:
-      requestHeaderModifier:
+    attributes:
+        session.id: 'coalesce(request.headers["x-session-affinity"], request.headers["x-opencode-session"], request.headers["x-opencode-session-id"])'
+        opencode.session.id: 'request.headers["x-opencode-session-id"]'
+        opencode.parent.session.id: 'request.headers["x-opencode-parent-session-id"]'
+      policies:
+        requestHeaderModifier:
         set:
           x-mlflow-experiment-id: "$MLFLOW_EXPERIMENT_ID"
 gateways:

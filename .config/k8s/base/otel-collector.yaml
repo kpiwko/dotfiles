@@ -89,16 +89,13 @@ data:
         endpoint: http://mlflow:5000
         auth:
           authenticator: headers_setter/mlflow
-      debug:
-        verbosity: detailed
-
     service:
       extensions: [health_check, headers_setter/mlflow]
       pipelines:
         traces:
           receivers: [otlp]
           processors: [memory_limiter, transform, batch]
-          exporters: [otlphttp/mlflow, debug]
+          exporters: [otlphttp/mlflow]
 ---
 apiVersion: apps/v1
 kind: Deployment
