@@ -1043,6 +1043,8 @@ def test_reviewer_no_duplicate_review_for_unchanged_revision() -> None:
         "A relevant fix, an unclosed finding, or changed acceptance criteria",
     ):
         assert phrase in section, phrase
+
+
 # --- PR1 regression tests ---
 
 
@@ -1073,6 +1075,19 @@ def test_worker_guarded_publish_allow() -> None:
         "--expect-destination d --expect-push-url p push origin"
     )
     assert resolve_permission(rules, six_push) == "ask"
+    oid = "0000000000000000000000000000000000000000"
+    p_clean = (
+        f"sandbox-git --expect-root /x --expect-head {oid} --expect-branch feat/x "
+        "--expect-upstream none --expect-destination origin:refs/heads/feat/x "
+        "--expect-push-url git@example p clean -fdx publish"
+    )
+    assert resolve_permission(rules, p_clean) == "ask"
+    p_tag = (
+        f"sandbox-git --expect-root /x --expect-head {oid} --expect-branch feat/x "
+        "--expect-upstream none --expect-destination origin:refs/heads/feat/x "
+        "--expect-push-url git@example p tag -d x publish"
+    )
+    assert resolve_permission(rules, p_tag) == "ask"
 
 
 def test_worker_cat_redirection() -> None:
@@ -1086,14 +1101,28 @@ def test_worker_cat_redirection() -> None:
     assert resolve_permission(rules, "cat <<'EOF' > out") == "ask"
     assert resolve_permission(rules, "cat -n f >out") == "ask"
 
-def test_new_destructive_variants_worker_and_zweistein():
+def test_new_destructive_variants_worker_and_zweistein() -> None:
     for txt in (WORKER, ZWEISTEIN):
-        rules=frontmatter_permission_rules(txt)
-        for cmd in ["sandbox-git branch --delete foo","sandbox-git branch -M a b","sandbox-git branch -f a","sandbox-git branch --force a","sandbox-git commit -a --amend","sandbox-git checkout -- file.py","sandbox-git switch -f main","sandbox-git switch --force main"]:
-            assert resolve_permission(rules, cmd)=="ask", (txt[:10], cmd)
-    zrules=frontmatter_permission_rules(ZWEISTEIN)
-    for cmd in ["sandbox-git checkout --force foo","sandbox-git checkout -B foo","sandbox-git switch -C foo","sandbox-git switch --discard-changes foo"]:
-        assert resolve_permission(zrules, cmd)=="ask", cmd
+        rules = frontmatter_permission_rules(txt)
+        for cmd in [
+            "sandbox-git branch --delete foo",
+            "sandbox-git branch -M a b",
+            "sandbox-git branch -f a",
+            "sandbox-git branch --force a",
+            "sandbox-git commit -a --amend",
+            "sandbox-git checkout -- file.py",
+            "sandbox-git switch -f main",
+            "sandbox-git switch --force main",
+        ]:
+            assert resolve_permission(rules, cmd) == "ask", (txt[:10], cmd)
+    zrules = frontmatter_permission_rules(ZWEISTEIN)
+    for cmd in [
+        "sandbox-git checkout --force foo",
+        "sandbox-git checkout -B foo",
+        "sandbox-git switch -C foo",
+        "sandbox-git switch --discard-changes foo",
+    ]:
+        assert resolve_permission(zrules, cmd) == "ask", cmd
 
 def test_dotfiles_blocked() -> None:
     for txt in (WORKER, ZWEISTEIN):
