@@ -359,7 +359,7 @@ permissions:
     resource: "sandbox-git --expect-root* --force*"
     effect: ask
   - action: shell
-    resource: "sandbox-git --expect-root* -f *"
+    resource: "sandbox-git --expect-root* -f*"
     effect: ask
   - action: shell
     resource: "sandbox-git --expect-root* --delete*"
@@ -378,6 +378,39 @@ permissions:
     effect: ask
   - action: shell
     resource: "sandbox-git --expect-root* worktree *"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git --expect-root* clean *"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git --expect-root* commit *"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git --expect-root* rebase *"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git --expect-root* restore *"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git --expect-root* stash *"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git --expect-root* tag *"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git --expect-root* update-ref *"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git --expect-root* remote *"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git --expect-root* config *"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git --expect-root* gc *"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git --expect-root* filter-branch *"
     effect: ask
   - action: shell
     resource: "tail*"
