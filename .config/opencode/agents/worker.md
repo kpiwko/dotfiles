@@ -47,10 +47,7 @@ permissions:
     resource: "cat*"
     effect: allow
   - action: shell
-    resource: "cat >*"
-    effect: ask
-  - action: shell
-    resource: "cat >>*"
+    resource: "cat*>*"
     effect: ask
   - action: shell
     resource: "devcluster-kubectl*"
@@ -194,10 +191,10 @@ permissions:
     resource: "sandbox-git publish*"
     effect: allow
   - action: shell
-    resource: "sandbox-git --expect-root*--check-only*"
+    resource: "sandbox-git --expect-root * --expect-head * --expect-branch * --expect-upstream * --expect-destination * --expect-push-url * --check-only publish*"
     effect: allow
   - action: shell
-    resource: "sandbox-git --expect-root*publish*"
+    resource: "sandbox-git --expect-root * --expect-head * --expect-branch * --expect-upstream * --expect-destination * --expect-push-url * publish*"
     effect: allow
   - action: shell
     resource: "sandbox-git diff*"
@@ -354,6 +351,33 @@ permissions:
     effect: ask
   - action: shell
     resource: "sandbox-git worktree unlock*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git --expect-root* push *"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git --expect-root* --force*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git --expect-root* -f *"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git --expect-root* --delete*"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git --expect-root* branch *"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git --expect-root* checkout *"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git --expect-root* switch *"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git --expect-root* reset *"
+    effect: ask
+  - action: shell
+    resource: "sandbox-git --expect-root* worktree *"
     effect: ask
   - action: shell
     resource: "tail*"

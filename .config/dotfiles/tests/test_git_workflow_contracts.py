@@ -135,7 +135,7 @@ def frontmatter_permission_rules(text: str) -> list[tuple[str, str, str]]:
 
 
 def resolve_permission(
-    rules: list[tuple[str, str, str]], command: str
+    rules: list[tuple[str, str, str]], command: str, *, action: str = "shell"
 ) -> str | None:
     """Resolve the effect for a shell command under last-match-wins order.
 
@@ -145,13 +145,12 @@ def resolve_permission(
     specificity, decides precedence.
     """
     effect: str | None = None
-    for action, resource, rule_effect in rules:
-        if action != "shell":
+    for rule_action, resource, rule_effect in rules:
+        if rule_action != action:
             continue
         pattern = resource.strip('"')
         if pattern == command or (
-            pattern.endswith("*")
-            and fnmatch.fnmatchcase(command, pattern)
+            pattern.endswith("*") and fnmatch.fnmatchcase(command, pattern)
         ):
             effect = rule_effect
     return effect
@@ -1045,27 +1044,47 @@ def test_reviewer_no_duplicate_review_for_unchanged_revision() -> None:
     ):
         assert phrase in section, phrase
 # --- PR1 regression tests ---
-def _resolve_generic(rules, action, resource):
-    eff=None
-    for a,r,e in rules:
-        if a!=action: continue
-        pat=r.strip('"')
-        if pat==resource or (pat.endswith('*') and fnmatch.fnmatchcase(resource, pat)) or (pat=='*' and True):
-            eff=e
-    return eff
 
-def test_worker_guarded_publish_allow():
-    rules=frontmatter_permission_rules(WORKER)
-    base="sandbox-git --expect-root /Users/kpiwko --expect-head 0000000000000000000000000000000000000000 --expect-branch feat/x --expect-upstream none --expect-destination origin:refs/heads/feat/x --expect-push-url git@example --check-only publish origin"
-    assert resolve_permission(rules, base)=="allow"
-    assert resolve_permission(rules, "sandbox-git --expect-root /Users/kpiwko --expect-branch feat/x publish origin")=="allow"
-    assert resolve_permission(rules, "sandbox-git --expect-root /Users/kpiwko push origin")=="ask"
 
-def test_worker_cat_redirection():
-    rules=frontmatter_permission_rules(WORKER)
-    assert resolve_permission(rules, "cat /tmp/log.txt")=="allow"
-    assert resolve_permission(rules, "cat > /tmp/out.txt")=="ask"
-    assert resolve_permission(rules, "cat >> /tmp/out.txt")=="ask"
+def test_worker_guarded_publish_allow() -> None:
+    rules = frontmatter_permission_rules(WORKER)
+    base = (
+        "sandbox-git --expect-root /Users/kpiwko --expect-head 0000000000000000000000000000000000000000 "
+        "--expect-branch feat/x --expect-upstream none --expect-destination origin:refs/heads/feat/x "
+        "--expect-push-url git@example --check-only publish origin"
+    )
+    assert resolve_permission(rules, base) == "allow"
+    publish = (
+        "sandbox-git --expect-root /Users/kpiwko --expect-head 0000000000000000000000000000000000000000 "
+        "--expect-branch feat/x --expect-upstream none --expect-destination origin:refs/heads/feat/x "
+        "--expect-push-url git@example publish origin"
+    )
+    assert resolve_permission(rules, publish) == "allow"
+    assert resolve_permission(rules, "sandbox-git --expect-root /Users/kpiwko push origin") == "ask"
+    assert resolve_permission(rules, "sandbox-git --expect-root /x push --force origin main --check-only") == "ask"
+    assert resolve_permission(rules, "sandbox-git --expect-root /x branch -D publish") == "ask"
+    six_force = (
+        "sandbox-git --expect-root /x --expect-head h --expect-branch b --expect-upstream u "
+        "--expect-destination d --expect-push-url p publish --force origin"
+    )
+    assert resolve_permission(rules, six_force) == "ask"
+    six_push = (
+        "sandbox-git --expect-root /x --expect-head h --expect-branch b --expect-upstream u "
+        "--expect-destination d --expect-push-url p push origin"
+    )
+    assert resolve_permission(rules, six_push) == "ask"
+
+
+def test_worker_cat_redirection() -> None:
+    rules = frontmatter_permission_rules(WORKER)
+    assert resolve_permission(rules, "cat /tmp/log.txt") == "allow"
+    assert resolve_permission(rules, "cat <<'EOF'") == "allow"
+    assert resolve_permission(rules, "cat>out") == "ask"
+    assert resolve_permission(rules, "cat > /tmp/out") == "ask"
+    assert resolve_permission(rules, "cat >> /tmp/out") == "ask"
+    assert resolve_permission(rules, "cat file > out") == "ask"
+    assert resolve_permission(rules, "cat <<'EOF' > out") == "ask"
+    assert resolve_permission(rules, "cat -n f >out") == "ask"
 
 def test_new_destructive_variants_worker_and_zweistein():
     for txt in (WORKER, ZWEISTEIN):
@@ -1076,22 +1095,23 @@ def test_new_destructive_variants_worker_and_zweistein():
     for cmd in ["sandbox-git checkout --force foo","sandbox-git checkout -B foo","sandbox-git switch -C foo","sandbox-git switch --discard-changes foo"]:
         assert resolve_permission(zrules, cmd)=="ask", cmd
 
-def test_dotfiles_blocked():
+def test_dotfiles_blocked() -> None:
     for txt in (WORKER, ZWEISTEIN):
-        rules=frontmatter_permission_rules(txt)
-        for res in [".dotfiles",".dotfiles/HEAD","/Users/kpiwko/.dotfiles","/Users/kpiwko/.dotfiles/config"]:
-            assert _resolve_generic(rules,"read",res)=="deny", res
-            assert _resolve_generic(rules,"edit",res)=="deny", res
-        assert _resolve_generic(rules,"edit",".config/foo.txt")=="allow"
+        rules = frontmatter_permission_rules(txt)
+        for res in [".dotfiles", ".dotfiles/HEAD", "/Users/kpiwko/.dotfiles", "/Users/kpiwko/.dotfiles/config"]:
+            assert resolve_permission(rules, res, action="read") == "deny", res
+            assert resolve_permission(rules, res, action="edit") == "deny", res
+        assert resolve_permission(rules, ".config/foo.txt", action="edit") == "allow"
 
-def test_worker_execute_denied():
-    rules=frontmatter_permission_rules(WORKER)
-    assert _resolve_generic(rules,"execute","*")=="deny"
 
-def test_no_duplicate_rules():
+def test_worker_execute_denied() -> None:
+    rules = frontmatter_permission_rules(WORKER)
+    assert resolve_permission(rules, "*", action="execute") == "deny"
+
+def test_no_duplicate_rules() -> None:
     for txt in (WORKER, ZWEISTEIN):
-        rules=frontmatter_permission_rules(txt)
-        seen=set()
-        for a,r,e in rules:
-            assert (a,r) not in seen, (a,r)
-            seen.add((a,r))
+        rules = frontmatter_permission_rules(txt)
+        seen: set[tuple[str, str]] = set()
+        for a, r, e in rules:
+            assert (a, r) not in seen, (a, r)
+            seen.add((a, r))
