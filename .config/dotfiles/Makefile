@@ -3,7 +3,7 @@
 SHELL := /bin/sh
 PYTEST ?= uv run --group test pytest
 
-.PHONY: all test test-binary cluster-create cluster-up cluster-status cluster-logs cluster-down cluster-delete
+.PHONY: all test test-binary cluster-create cluster-up cluster-status cluster-logs cluster-down cluster-delete cluster-sync-config cluster-import-image
 
 all: help
 
@@ -18,6 +18,8 @@ help:
 	@echo "  make cluster-status             Show cluster status"
 	@echo "  make cluster-logs               Show logs (use LOGS_POD=<pod>)"
 	@echo "  make cluster-down               Stop cluster"
+	@echo "  make cluster-sync-config        Sync Lima config (use RESTART=1 to restart)"
+	@echo "  make cluster-import-image       Import image (use IMAGE=<ref>)"
 	@echo "  make cluster-delete             Delete cluster"
 	@echo ""
 
@@ -58,3 +60,10 @@ cluster-down:
 cluster-delete:
 	@echo "Deleting cluster..."
 	@devcluster delete
+
+cluster-sync-config:
+	@if [ "$$RESTART" = "1" ]; then devcluster sync-config --restart; else devcluster sync-config; fi
+
+cluster-import-image:
+	@if [ -z "$$IMAGE" ]; then echo "Usage: make cluster-import-image IMAGE=<image-ref>" >&2; exit 1; fi
+	@devcluster import-image "$$IMAGE"

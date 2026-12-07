@@ -314,6 +314,53 @@ secret, then restart OpenCode and reload AgentGateway. See
 `~/.config/opencode/README.md` for the client contract and the AgentGateway
 telemetry section above for the cost-attribution boundary.
 
+## Rootless Podman in devcluster
+
+The `devcluster` Lima VM hosts both k3s (via embedded containerd) and rootless Podman side-by-side on CentOS Stream 9.
+
+### 1. Architecture & socket forwarding
+
+Rootless Podman runs as the unprivileged Lima user inside the `devcluster` VM. The API is exposed only as a Unix socket forwarded to `~/.lima/devcluster/sock/podman.sock` (`guestSocket: /run/user/{{.UID}}/podman/podman.sock`, `hostSocket: {{.Dir}}/sock/podman.sock`). The host connection is named `lima-devcluster` (`podman system connection add --default lima-devcluster unix://~/.lima/devcluster/sock/podman.sock`). k3s containerd and Podman storage are fully separate — Podman images do not automatically appear in k3s. Never export a global `CONTAINER_HOST` or `DOCKER_HOST`; opt in per-command instead: `podman --connection lima-devcluster ps` for Podman CLI, or `DOCKER_HOST="unix://$(limactl list devcluster --format '{{.Dir}}')/sock/podman.sock" docker ps` for Docker-API tools.
+
+### 2. Networking & port publishing
+
+Always publish Podman ports with an explicit loopback bind: `-p 127.0.0.1:<host-port>:<container-port>` (e.g. `-p 127.0.0.1:18080:80`). A bare `-p <port>:<port>` binds `0.0.0.0` inside the guest, which Lima intentionally ignores (`guestIP: "0.0.0.0", proto: any, ignore: true`) to protect k3s listeners. Avoid ports `6443`, `17900-17999`, and AirPlay `5000`. Caddy can front Podman containers via `reverse_proxy 127.0.0.1:<port>`. IPv6 is disabled in the guest and `pasta_options = ["-4"]` forces IPv4-only networking.
+
+### 3. Filesystem mounts & builds
+
+The only writable host mount is `~/devel` (virtiofs, `writable: true`). `$HOME` itself and host secrets are intentionally unmounted. `podman build` streams the build context as a tarball from the host, so builds work from any host directory — not only `~/devel`. Never use `:Z`/`:z` relabel flags on Apple `virtiofs` mounts. If SELinux AVC denials occur on `virtiofs`, use a scoped `--security-opt label=disable` per container — never `setenforce 0` or a global `label = false` in `containers.conf`. For non-root container UIDs writing to `~/devel`, use `--userns=keep-id`. When running the opt-in behavioral span-type check (`OTEL_SPAN_TYPE_BEHAVIORAL=1`), place the scratch directory under `~/devel` (e.g. `OTEL_SPAN_TYPE_SCRATCH=~/devel/.tmp-otel-check`) so it is visible inside the VM.
+
+### 4. Registry auth, registries.conf, CAs, and multi-arch
+
+`~/.config/containers/auth.json` on the host is evaluated host-side for `podman push`/`pull` via the forwarded socket. Guest-side registry mirrors and TLS verification are configured in the VM's `registries.conf`. Machine-local CAs can be added via an untracked `~/.lima/_config/override.yaml` with `caCerts.files` (never committed). On Apple Silicon, Podman runs ARM64 natively; use `--platform linux/amd64` for x86 emulation (via QEMU/Rosetta) when needed.
+
+### 5. Podman Desktop compatibility
+
+Podman Desktop can connect to `devcluster` either via its Lima extension or by registering the Unix socket directly (`unix://~/.lima/devcluster/sock/podman.sock`). VM lifecycle is still owned by `devcluster`/`limactl` — do not let Podman Desktop create or manage the `devcluster` VM.
+
+### 6. Kubernetes interoperability
+
+Stream a Podman image into k3s containerd with `devcluster import-image <image-ref>` (e.g. `devcluster import-image localhost/myapp:v1`). Podman and k3s containerd have separate storage; importing is required. Use `localhost/<name>:<tag>` for locally-built images vs `docker.io/library/` canonical tags for upstream images. Pods consuming imported images should set `imagePullPolicy: Never` (or `IfNotPresent` with a non-`:latest` tag) to avoid redundant pulls.
+
+### 7. Non-destructive migration & rollback from Podman Machine
+
+1. Sync the new config: `devcluster sync-config --restart` (validate, backup `~/.lima/devcluster/lima.yaml.bak`, restart, set `lima-devcluster` as default connection).
+2. Export images from both old machines: `podman --connection podman-machine-default save ... | podman --connection lima-devcluster load` and repeat for `podman-machine-default-root`. Export volumes similarly: `podman --connection <old> volume export <vol> | podman --connection lima-devcluster volume import <vol> -`.
+3. Stop the old machine: `podman machine stop podman-machine-default`.
+4. Soak on `lima-devcluster` before removing the old machine (`podman machine rm`).
+5. Instant rollback: `podman machine start podman-machine-default && podman system connection default podman-machine-default-root`, and optionally restore `~/.lima/devcluster/lima.yaml.bak` to `~/.lima/devcluster/lima.yaml`.
+
+### 8. Differences compared with Podman Machine
+
+| Aspect | Podman Machine | devcluster (Lima + k3s) |
+|---|---|---|
+| VM | Dedicated Fedora CoreOS VM | Single shared CentOS Stream 9 VM with k3s |
+| Port publishing | Wildcard `0.0.0.0` by default | Explicit loopback `-p 127.0.0.1:` only |
+| Host mounts | Configured host directories | `~/devel` only (virtiofs) |
+| Privilege | Rootful option available | Rootless-only by default |
+| Lifecycle | `podman machine` | `devcluster` / `limactl` |
+| k8s | Separate (kind/minikube) | Integrated k3s in same VM |
+
 ## Commands Reference
 
 ### Cluster Management
@@ -328,6 +375,19 @@ make cluster-create
 devcluster up
 # or
 make cluster-up
+
+# Sync Lima config (no restart)
+devcluster sync-config
+# Sync and restart devcluster
+devcluster sync-config --restart
+# or
+make cluster-sync-config              # no restart
+make cluster-sync-config RESTART=1    # with restart
+
+# Import image into k3s containerd
+devcluster import-image <image-ref>
+# or
+make cluster-import-image IMAGE=<image-ref>
 
 # Check status
 devcluster status
