@@ -11,6 +11,24 @@ pytestmark = pytest.mark.binary("devcluster")
 SCRIPT = BIN / "devcluster"
 
 
+def build_no_podman_path(tmp_path: Path, stubs: Path, name: str = "no_podman_bin") -> str:
+    isolated = tmp_path / name
+    isolated.mkdir(exist_ok=True)
+    for entry in stubs.iterdir():
+        if entry.name == "podman":
+            continue
+        dest = isolated / entry.name
+        if not dest.exists():
+            dest.symlink_to(entry)
+    for tool in ("sh", "awk", "cat", "chmod", "cmp", "cp", "cut", "dirname", "env", "grep", "mkdir", "mktemp", "mv", "printf", "rm", "sed", "tr", "python3"):
+        if (isolated / tool).exists():
+            continue
+        target = shutil.which(tool)
+        if target:
+            (isolated / tool).symlink_to(target)
+    return str(isolated)
+
+
 def make_executable(path: Path, body: str) -> None:
     path.write_text("#!/bin/sh\n" + body)
     path.chmod(0o755)
@@ -551,13 +569,8 @@ def test_up_warns_non_fatally_when_podman_socket_missing_or_podman_absent(devclu
     podman_log = Path(env["PODMAN_LOG"])
     assert not podman_log.exists() or podman_log.read_text() == ""
     assert "podman" not in Path(env["KUBECTL_LOG"]).read_text()
-    stubs_no_podman = Path(env["LIMA_INSTANCE_DIR"]).parent / "stubs_no_podman"
-    stubs_no_podman.mkdir(exist_ok=True)
-    for name in ("dotfiles-role", "limactl", "devcluster-kubectl"):
-        src = Path(env["PATH"].split(":")[0]) / name
-        if src.exists():
-            shutil.copy(src, stubs_no_podman / name)
-    no_podman_env = env | {"PATH": f"{stubs_no_podman}:/usr/bin:/bin"} | ai_factory_inputs()
+    stubs = Path(env["PATH"].split(":")[0])
+    no_podman_env = env | {"PATH": build_no_podman_path(Path(env["LIMA_INSTANCE_DIR"]).parent, stubs)} | ai_factory_inputs()
     assert shutil.which("podman", path=no_podman_env["PATH"]) is None
     Path(env["PODMAN_LOG"]).write_text("")
     Path(env["KUBECTL_LOG"]).write_text("")
@@ -714,7 +727,7 @@ def test_import_image_passes_ref_as_positional_arg_and_fails_on_missing_image(de
     assert 'sudo /usr/local/bin/k3s ctr images import -' in raw
     # ref must be positional arg, not interpolated in -c script body
     # ensure the guest script uses -- "$image_ref" not the literal ref
-    assert ref not in raw.split('podman image exists')[0] or True
+    assert ref not in raw.split('podman image exists')[0]
     # the literal ref should only appear as final line, not inside podman lines
     podman_lines = [l for l in raw.splitlines() if "podman image exists" in l or "podman save" in l]
     for pl in podman_lines:
