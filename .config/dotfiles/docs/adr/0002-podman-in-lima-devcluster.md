@@ -27,7 +27,7 @@ Consolidating rootless Podman into the existing `devcluster` Lima VM must satisf
 - **System provisioning (`mode: system`)**:
   - Guard all package installations with an `rpm -q` missing-package check so subsequent VM boots skip `dnf` network calls when packages are already installed.
   - Install `podman`, `passt`, and `shadow-utils` alongside the existing k3s package set (`container-selinux` is already present). Do not require deprecated `slirp4netns`; `passt` (`pasta`) is the Podman 5+ default across EL9 and EL10.
-  - Guard `firewall-cmd --reload` so rules are applied and reloaded only when missing, and guard k3s startup with `systemctl is-active --quiet k3s || systemctl enable --now k3s` so re-provisioning never disrupts a running cluster.
+  - Guard `firewall-cmd --reload` so rules are applied and reloaded only when missing, and guard k3s/firewalld startup with separate `systemctl is-enabled --quiet <svc> || systemctl enable <svc>` and `systemctl is-active --quiet <svc> || systemctl start <svc>` checks (for both `k3s` and `firewalld`) so re-provisioning never disrupts a running cluster.
   - Write `/etc/containers/containers.conf.d/50-devcluster.conf` configuring `[network]` with `pasta_options = ["-4"]` so `pasta` operates deterministically in IPv4-only mode matching `90-k3s.conf`'s `disable_ipv6 = 1`. Do **not** set `label = false` or unproven Podman 6-only keys (such as `default_host_ips`, introduced in Podman 5.8+/6.0) on CentOS Stream 9.
   - Note: `limactl validate` warns against internal `LIMA_CIDATA_*` variables in provision scripts; `mode: user` now uses `id -un`/`id -u` with `sudo` instead (see below). Lima's own `boot.Linux` already enables lingering and starts `user@UID.service` before running `mode: user` scripts (matching Lima's official `podman.yaml` template), so no explicit linger/service handling is needed in `mode: system`.
 - **User provisioning (`mode: user`)**:
@@ -181,7 +181,8 @@ Consolidating rootless Podman into the existing `devcluster` Lima VM must satisf
 1. **`~/.config/lima/devcluster.yaml`**:
    - Add `mounts: [{ location: "~/devel", writable: true }]`.
    - Add the Unix socket `portForwards` entry (`guestSocket: "/run/user/{{.UID}}/podman/podman.sock"`, `hostSocket: "{{.Dir}}/sock/podman.sock"`), preserving existing k3s `portForwards` rules verbatim.
-   - Update `mode: system` provisioning to guard RPM installs (`rpm -q`), install `podman passt shadow-utils`, write `/etc/containers/containers.conf.d/50-devcluster.conf` (`pasta_options = ["-4"]`), configure collision-free idempotent `subuid`/`subgid` ranges for `${LIMA_CIDATA_USER:?LIMA_CIDATA_USER is not set}`, enable linger + `user@${LIMA_UID}.service`, and guard `firewall-cmd --reload` and `k3s` restart.
+   - Update `mode: system` provisioning to guard RPM installs (`rpm -q`), install `podman passt shadow-utils`, write `/etc/containers/containers.conf.d/50-devcluster.conf` (`pasta_options = ["-4"]`), and guard `firewall-cmd --reload` and `k3s`/`firewalld` startup with separate `is-enabled`/`is-active` checks.
+   - Update `mode: user` provisioning to resolve the Lima user/UID via `id -un`/`id -u` and configure `subuid`/`subgid` ranges and `loginctl enable-linger` via `sudo` (no `LIMA_CIDATA_*` references in provision scripts), plus `podman system migrate` and `podman.socket` enablement.
    - Add `mode: user` provisioning (`podman system migrate` + `systemctl --user enable --now podman.socket`) and the `rootless podman API socket is active` readiness probe.
 2. **`~/.local/bin/devcluster` and `~/.config/dotfiles/Makefile`**:
    - Add `sync_podman_connection`, `devcluster sync-config [--restart]`, and `devcluster import-image <image-ref>`.
