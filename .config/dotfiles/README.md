@@ -85,7 +85,7 @@ A machine opts into additional, non-exclusive roles:
   developer tools).
 - `ai-server`: dedicated AI server (Caddy with Cloudflare DNS-01 TLS, local
   LLM and tracing backends).
-- `cluster`: local Kubernetes development environment (Lima/k3s, MLflow
+- `cluster`: local Kubernetes development environment (Lima/k3s with rootless Podman, MLflow
   telemetry, AgentGateway, and MCP servers).
 
 Manage roles with the `dotfiles-role` helper:
@@ -116,7 +116,9 @@ ADRs, model routing, and verification steps.
 ## Kubernetes cluster role
 
 The `cluster` role creates a single-node Lima/k3s environment managed by the
-`devcluster` CLI. It deploys MLflow, AgentGateway, MCP servers, and the
+`devcluster` CLI. It hosts both k3s and rootless Podman in the same Lima VM
+(requires `lima` and `podman` on the host; run `devcluster sync-config` after
+upgrading the tracked Lima config). It deploys MLflow, AgentGateway, MCP servers, and the
 Agent Sandbox core add-on pinned `v1.0.10`.
 
 ```zsh

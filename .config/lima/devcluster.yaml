@@ -8,7 +8,12 @@ disk: "100GiB"
 containerd:
   system: false
   user: false
+mounts:
+  - location: "~/devel"
+    writable: true
 portForwards:
+  - guestSocket: "/run/user/{{.UID}}/podman/podman.sock"
+    hostSocket: "{{.Dir}}/sock/podman.sock"
   - guestPort: 6443
     hostIP: "127.0.0.1"
     hostPort: 17964
@@ -25,9 +30,17 @@ provision:
     script: |
       #!/bin/bash
       set -euxo pipefail
-      dnf install -y curl ca-certificates firewalld kernel-modules-extra \
-        container-selinux selinux-policy-base policycoreutils-python-utils \
-        iptables iptables-nft
+      # Guarded RPM install
+      pkgs="curl ca-certificates firewalld kernel-modules-extra container-selinux selinux-policy-base policycoreutils-python-utils iptables iptables-nft podman passt shadow-utils"
+      missing=""
+      for pkg in $pkgs; do
+        if ! rpm -q "$pkg" >/dev/null 2>&1; then
+          missing="$missing $pkg"
+        fi
+      done
+      if [ -n "$missing" ]; then
+        dnf install -y $missing
+      fi
       cat >/etc/modules-load.d/k3s.conf <<'EOF'
       overlay
       br_netfilter
@@ -61,16 +74,58 @@ provision:
       service-node-port-range: "17900-17999"
       flannel-backend: vxlan
       EOF
-      systemctl enable --now firewalld
-      firewall-cmd --permanent --add-port=6443/tcp
-      firewall-cmd --permanent --add-port=17900-17999/tcp
-      firewall-cmd --permanent --zone=trusted --add-source=10.42.0.0/16
-      firewall-cmd --permanent --zone=trusted --add-source=10.43.0.0/16
-      firewall-cmd --reload
+      mkdir -p /etc/containers/containers.conf.d
+      cat >/etc/containers/containers.conf.d/50-devcluster.conf <<'EOF'
+      [network]
+      pasta_options = ["-4"]
+      EOF
+      systemctl is-enabled --quiet firewalld || systemctl enable firewalld
+      systemctl is-active --quiet firewalld || systemctl start firewalld
+      firewall_changed=0
+      for port in 6443/tcp 17900-17999/tcp; do
+        if ! firewall-cmd --permanent --query-port="$port" >/dev/null 2>&1; then
+          firewall-cmd --permanent --add-port="$port"
+          firewall_changed=1
+        fi
+      done
+      for src in 10.42.0.0/16 10.43.0.0/16; do
+        if ! firewall-cmd --permanent --zone=trusted --query-source="$src" >/dev/null 2>&1; then
+          firewall-cmd --permanent --zone=trusted --add-source="$src"
+          firewall_changed=1
+        fi
+      done
+      if [ "$firewall_changed" = 1 ]; then
+        firewall-cmd --reload
+      fi
       if ! command -v k3s >/dev/null 2>&1; then
         curl --fail --location --retry 3 https://get.k3s.io | INSTALL_K3S_EXEC="server" sh -
       fi
-      systemctl enable --now k3s
+      systemctl is-enabled --quiet k3s || systemctl enable k3s
+      systemctl is-active --quiet k3s || systemctl start k3s
+  - mode: user
+    script: |
+      #!/bin/bash
+      set -euxo pipefail
+      export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+      export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUNTIME_DIR}/bus}"
+      LIMA_USER="$(id -un)"
+      LIMA_UID="$(id -u)"
+      ensure_subid_range() {
+        local file="$1" user="$2" uid="$3" next_start
+        sudo touch "$file"
+        if awk -F: -v u="$user" -v id="$uid" '$1 == u || $1 == id { found=1 } END { exit !found }' "$file"; then
+          return 0
+        fi
+        next_start=$(awk -F: 'BEGIN { max = 100000 } NF >= 3 && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ { end = $2 + $3; if (end > max) max = end } END { print max }' "$file")
+        printf '%s:%s:65536\n' "$user" "$next_start" | sudo tee -a "$file" >/dev/null
+      }
+      ensure_subid_range /etc/subuid "$LIMA_USER" "$LIMA_UID"
+      ensure_subid_range /etc/subgid "$LIMA_USER" "$LIMA_UID"
+      if [ ! -e "/var/lib/systemd/linger/${LIMA_USER}" ]; then
+        sudo loginctl enable-linger "$LIMA_USER"
+      fi
+      podman system migrate
+      systemctl --user enable --now podman.socket
 probes:
   - mode: readiness
     description: k3s API service is active
@@ -78,6 +133,16 @@ probes:
       #!/bin/bash
       set -euo pipefail
       sudo systemctl is-active --quiet k3s
+  - mode: readiness
+    description: rootless podman API socket is active
+    script: |
+      #!/bin/bash
+      set -euo pipefail
+      export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+      export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUNTIME_DIR}/bus}"
+      command -v podman >/dev/null 2>&1
+      systemctl --user is-active --quiet podman.socket
+      test -S "${XDG_RUNTIME_DIR}/podman/podman.sock"
 images:
   - location: "https://cloud.centos.org/centos/9-stream/aarch64/images/CentOS-Stream-GenericCloud-9-20260720.0.aarch64.qcow2"
     arch: "aarch64"

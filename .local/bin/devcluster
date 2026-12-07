@@ -6,6 +6,7 @@ set -eu
 
 K8S_DIR="${K8S_DIR:-$HOME/.config/k8s}"
 CLUSTER_NAME="devcluster"
+PODMAN_CONNECTION_NAME="lima-devcluster"
 LIMA_CONFIG="${LIMA_CONFIG:-$HOME/.config/lima/devcluster.yaml}"
 KUSTOMIZE_DIR="$K8S_DIR"
 AGENT_SANDBOX_DIR="$K8S_DIR/agent-sandbox"
@@ -20,6 +21,8 @@ usage() {
   echo "  status    Show cluster and pod status" >&2
   echo "  logs      Show logs for a pod (use: logs <pod> [container])" >&2
   echo "  down      Stop cluster (preserve state)" >&2
+  echo "  sync-config Sync Lima config (use --restart to restart VM)" >&2
+  echo "  import-image Import image into k3s (use: import-image <image-ref>)" >&2
   echo "  delete    Delete cluster completely" >&2
   echo "" >&2
   echo "Environment:" >&2
@@ -58,6 +61,90 @@ check_kubectl() {
   fi
 }
 
+
+lima_instance_dir() {
+  limactl list "$CLUSTER_NAME" --format '{{.Dir}}'
+}
+
+podman_connection_lookup() {
+  if ! command -v podman >/dev/null 2>&1; then
+    return 1
+  fi
+  podman system connection list --format '{{.Name}}	{{.URI}}	{{.Default}}' 2>/dev/null | awk -F '\t' -v name="$PODMAN_CONNECTION_NAME" '
+    { gsub(/\*$/, "", $1); if ($1 == name) { print $2 "\t" $3; found=1; exit } }
+    END { exit !found }
+  '
+}
+
+sync_podman_connection() {
+  set_default=0
+  if [ "${1:-}" = "--set-default" ]; then set_default=1; fi
+  if ! command -v podman >/dev/null 2>&1; then return 0; fi
+  instance_dir="$(lima_instance_dir 2>/dev/null || true)"
+  if [ -z "$instance_dir" ]; then return 0; fi
+  socket_path="$instance_dir/sock/podman.sock"
+  socket_uri="unix://$socket_path"
+  if [ ! -S "$socket_path" ]; then
+    echo "devcluster: podman socket not found at $socket_path; run devcluster sync-config --restart" >&2
+    return 0
+  fi
+  existing=""
+  existing_default=""
+  if line="$(podman_connection_lookup)"; then
+    existing="$(printf '%s' "$line" | cut -f1)"
+    existing_default="$(printf '%s' "$line" | cut -f2)"
+  fi
+  if [ -z "$existing" ]; then
+    podman system connection add --default "$PODMAN_CONNECTION_NAME" "$socket_uri"
+    return 0
+  fi
+  if [ "$existing" != "$socket_uri" ]; then
+    podman system connection remove "$PODMAN_CONNECTION_NAME"
+    if [ "$set_default" = 1 ] || [ "$existing_default" = "true" ]; then
+      podman system connection add --default "$PODMAN_CONNECTION_NAME" "$socket_uri"
+    else
+      podman system connection add "$PODMAN_CONNECTION_NAME" "$socket_uri"
+    fi
+    return 0
+  fi
+  if [ "$set_default" = 1 ] && [ "$existing_default" != "true" ]; then
+    podman system connection default "$PODMAN_CONNECTION_NAME"
+  fi
+  return 0
+}
+
+podman_status() {
+  echo "=== Podman (rootless in devcluster) ==="
+  if ! command -v podman >/dev/null 2>&1; then
+    echo "podman CLI not found"
+    return 0
+  fi
+  instance_dir="$(lima_instance_dir 2>/dev/null || true)"
+  socket_path=""
+  if [ -n "$instance_dir" ]; then
+    socket_path="$instance_dir/sock/podman.sock"
+  fi
+  if [ -n "$socket_path" ] && [ -S "$socket_path" ]; then
+    echo "socket: $socket_path (present)"
+  else
+    echo "socket: not found (run devcluster sync-config --restart)"
+  fi
+  conn_line=""
+  if conn_line="$(podman_connection_lookup)"; then
+    conn_uri="$(printf '%s' "$conn_line" | cut -f1)"
+    conn_default="$(printf '%s' "$conn_line" | cut -f2)"
+    echo "connection: $PODMAN_CONNECTION_NAME ($conn_uri, default=$conn_default)"
+  else
+    echo "connection: not configured"
+  fi
+  ver="$(podman --connection "$PODMAN_CONNECTION_NAME" version --format '{{.Server.Version}}' 2>/dev/null || true)"
+  if [ -n "$ver" ]; then
+    echo "server version: $ver"
+  else
+    echo "server version: unavailable"
+  fi
+}
+
 sync_kubeconfig() {
   mkdir -p "$(dirname "$DEVCLUSTER_KUBECONFIG")"
   # k3s writes its API endpoint as the guest loopback address. Lima forwards
@@ -65,7 +152,8 @@ sync_kubeconfig() {
   # The wrapper requires the stable devcluster context name.
   limactl shell "$CLUSTER_NAME" sudo cat /etc/rancher/k3s/k3s.yaml | \
     sed \
-      -e 's#127.0.0.1:6443#127.0.0.1:17964#' \
+      -e 's#127\.0\.0\.1:6443#127.0.0.1:17964#' \
+      -e 's#0\.0\.0\.0:6443#127.0.0.1:17964#' \
       -e 's/^current-context: default$/current-context: devcluster/' \
       -e 's/name: default/name: devcluster/g' \
       -e 's/cluster: default/cluster: devcluster/' \
@@ -83,9 +171,11 @@ cmd_create() {
     exit 1
   fi
 
+  mkdir -p "$HOME/devel"
   echo "Creating Lima/k3s cluster: $CLUSTER_NAME"
   limactl start --name "$CLUSTER_NAME" "$LIMA_CONFIG"
   sync_kubeconfig
+  sync_podman_connection --set-default || true
 }
 
 ensure_cluster_running() {
@@ -101,6 +191,7 @@ ensure_cluster_running() {
     return 0
   fi
 
+  mkdir -p "$HOME/devel"
   echo "Starting stopped Lima instance: $CLUSTER_NAME"
   # `limactl start` on an existing instance is idempotent and blocks until the
   # instance's readiness probes (k3s API active) pass before returning.
@@ -135,6 +226,7 @@ cmd_up() {
     echo "Synchronizing k3s kubeconfig to $DEVCLUSTER_KUBECONFIG..."
     sync_kubeconfig
   fi
+  sync_podman_connection || true
 
   check_kubectl
   
@@ -323,6 +415,8 @@ cmd_status() {
   echo ""
   echo "=== Pods (agent-sandbox-system namespace) ==="
   $KUBECTL_BIN get pods -n agent-sandbox-system
+  echo ""
+  podman_status || true
 }
 
 cmd_logs() {
@@ -351,6 +445,66 @@ cmd_delete() {
   echo "Deleting cluster: $CLUSTER_NAME"
   limactl delete "$CLUSTER_NAME"
   rm -f "$DEVCLUSTER_KUBECONFIG"
+  if command -v podman >/dev/null 2>&1; then
+    if podman_connection_lookup >/dev/null 2>&1; then
+      podman system connection remove "$PODMAN_CONNECTION_NAME" || true
+    fi
+  fi
+}
+
+
+cmd_sync_config() {
+  restart=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --restart) restart=1; shift ;;
+      *) echo "devcluster: error: unknown flag $1" >&2; echo "Usage: devcluster sync-config [--restart]" >&2; exit 1 ;;
+    esac
+  done
+  check_lima
+  if [ ! -f "$LIMA_CONFIG" ]; then echo "devcluster: error: Lima config not found at $LIMA_CONFIG" >&2; exit 1; fi
+  if ! limactl validate "$LIMA_CONFIG"; then exit 1; fi
+  instance_dir="$(lima_instance_dir 2>/dev/null || true)"
+  if [ -z "$instance_dir" ]; then echo "devcluster: error: Lima instance $CLUSTER_NAME not found" >&2; exit 1; fi
+  mkdir -p "$HOME/devel"
+  if [ -f "$instance_dir/lima.yaml" ] && ! cmp -s "$LIMA_CONFIG" "$instance_dir/lima.yaml" && [ ! -e "$instance_dir/lima.yaml.bak" ]; then cp "$instance_dir/lima.yaml" "$instance_dir/lima.yaml.bak"; fi
+  tmpf="$(mktemp "$instance_dir/.lima.yaml.XXXXXX")"
+  if ! cp "$LIMA_CONFIG" "$tmpf" || ! chmod 0644 "$tmpf" || ! mv "$tmpf" "$instance_dir/lima.yaml"; then
+    rm -f "$tmpf"
+    exit 1
+  fi
+  if [ "$restart" = 1 ]; then
+    status="$(limactl list "$CLUSTER_NAME" --format '{{.Status}}' 2>/dev/null || echo "Stopped")"
+    if [ "$status" = "Running" ]; then limactl stop "$CLUSTER_NAME"; fi
+    limactl start "$CLUSTER_NAME"
+    sync_kubeconfig
+    sync_podman_connection --set-default || true
+  else
+    echo "Updated $instance_dir/lima.yaml; run devcluster down && devcluster up or devcluster sync-config --restart to apply"
+  fi
+}
+
+cmd_import_image() {
+  if [ $# -ne 1 ] || [ -z "$1" ]; then echo "Usage: devcluster import-image <image-ref>" >&2; exit 1; fi
+  image_ref="$1"
+  case "$image_ref" in
+    -*)
+      echo "devcluster: error: invalid image reference: $image_ref" >&2
+      exit 1
+      ;;
+  esac
+  check_lima
+  status="$(limactl list "$CLUSTER_NAME" --format '{{.Status}}' 2>/dev/null || echo "")"
+  if [ "$status" != "Running" ]; then echo "devcluster: error: Lima instance $CLUSTER_NAME is not Running" >&2; exit 1; fi
+  limactl shell "$CLUSTER_NAME" -- bash --noprofile --norc -c '
+    set -euo pipefail
+    image_ref="$1"
+    podman image exists -- "$image_ref" || {
+      echo "devcluster: error: image not found in rootless Podman: $image_ref" >&2
+      exit 1
+    }
+    podman save -- "$image_ref" | sudo /usr/local/bin/k3s ctr images import -
+  ' bash "$image_ref"
 }
 
 [ $# -ge 1 ] || usage
@@ -364,5 +518,7 @@ case "$action" in
   logs) cmd_logs "$@" ;;
   down) cmd_down ;;
   delete) cmd_delete ;;
+  sync-config) cmd_sync_config "$@" ;;
+  import-image) cmd_import_image "$@" ;;
   *) usage ;;
 esac
