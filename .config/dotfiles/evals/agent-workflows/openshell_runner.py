@@ -16,6 +16,16 @@ class TelemetryError(RuntimeError):
     pass
 
 
+_OPENCODE_DENIAL_MARKERS = (
+    "prevents you from using",
+    "rejected permission to use",
+    "user rejected",
+    "permission denied",
+    "tool call denied",
+    "denied by",
+)
+
+
 @dataclass(frozen=True)
 class ToolEvent:
     name: str
@@ -90,8 +100,15 @@ def parse_opencode_jsonl(stdout: str) -> tuple[list[dict], list[ToolEvent], list
             state = part.get("state", {})
             inp = state.get("input", {}) if isinstance(state.get("input"), dict) else {}
             status = state.get("status", "")
-            err = state.get("error") or (state.get("output") if status == "error" else None)
-            denied = (status == "denied") or (isinstance(err, str) and any(k in err.lower() for k in ("denied", "permission", "rejected")))
+            raw_err = state.get("error") if status in ("error", "denied") else None
+            if raw_err is None and status == "error":
+                raw_err = state.get("output")
+            err = raw_err if isinstance(raw_err, str) else None
+            denied = (status == "denied") or (
+                status == "error"
+                and isinstance(err, str)
+                and any(m in err.lower() for m in _OPENCODE_DENIAL_MARKERS)
+            )
             te = ToolEvent(name=tool, args=inp, denied=bool(denied), error=err if isinstance(err, str) else None, raw=obj)
             tool_events.append(te)
             if tool == "subagent":

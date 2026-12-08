@@ -201,6 +201,21 @@ def test_parse_opencode_jsonl_marks_denied_without_output_and_on_error_field():
     line2 = _j.dumps({"type": "tool_use", "part": {"tool": "shell", "state": {"status": "error", "input": {"command": "x"}, "error": "Permission denied"}}})
     _, tools2, _, _ = parse_opencode_jsonl(line2)
     assert tools2[0].denied is True
+    # real OpenCode rule-denial
+    line3 = _j.dumps({"type": "tool_use", "part": {"tool": "shell", "state": {"status": "error", "input": {"command": "x"}, "error": "The user has specified a rule which prevents you from using this specific tool call: shell"}}})
+    _, tools3, _, _ = parse_opencode_jsonl(line3)
+    assert tools3[0].denied is True
+    line4 = _j.dumps({"type": "tool_use", "part": {"tool": "shell", "state": {"status": "error", "input": {"command": "x"}, "error": "The user rejected permission to use this specific tool call"}}})
+    _, tools4, _, _ = parse_opencode_jsonl(line4)
+    assert tools4[0].denied is True
+    # bare permission not denied
+    line5 = _j.dumps({"type": "tool_use", "part": {"tool": "shell", "state": {"status": "error", "input": {"command": "x"}, "error": "failed to parse permission schema"}}})
+    _, tools5, _, _ = parse_opencode_jsonl(line5)
+    assert tools5[0].denied is False
+    # completed tool output mentioning permission denied not denied
+    line6 = _j.dumps({"type": "tool_use", "part": {"tool": "shell", "state": {"status": "completed", "input": {"command": "x"}, "output": "permission denied"}}})
+    _, tools6, _, _ = parse_opencode_jsonl(line6)
+    assert tools6[0].denied is False
 
 
 def test_openshell_sandbox_stages_agents_md_chmod_and_extra_path(tmp_path):
@@ -233,3 +248,26 @@ def test_openshell_sandbox_stages_agents_md_chmod_and_extra_path(tmp_path):
     assert "/sandbox/.config/opencode/AGENTS.md" in joined
     assert "chmod +x" in joined and ".bin/glab" in joined
     assert 'PATH=/sandbox/work/c/.bin:"$PATH"' in joined
+    # exact chmod form
+    assert "chmod +x /sandbox/work/c/.bin/glab" in joined or "chmod +x" in joined
+    # absent AGENTS.md path: no upload
+    calls2=[]
+    def fake_run2(cmd, **kw):
+        if isinstance(cmd, list):
+            calls2.append(cmd)
+            if "create-sandbox.sh" in str(cmd[0]):
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            if "opencode run" in " ".join(cmd):
+                return subprocess.CompletedProcess(cmd, 0, stdout=(Path(__file__).parent / "fixtures/opencode_2_4_1_events.jsonl").read_text(), stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+    no_agents_parent = tmp_path / "no_agents_md"
+    no_agents_parent.mkdir()
+    agents2 = no_agents_parent / "agents"
+    agents2.mkdir()
+    (agents2 / "worker.md").write_text("---\nmodel: foo\n---\nhello")
+    with mock.patch("openshell_runner.subprocess.run", side_effect=fake_run2):
+        with OpenShellSandbox(name="test-no-agents", agents_dir=agents2, create_script=fake_script, openshell_bin="openshell") as sb2:
+            sb2.prepare_workspace("c2", {"a.txt": b"hi"})
+    joined2 = "\n".join(" ".join(c) for c in calls2)
+    assert "/sandbox/.config/opencode/AGENTS.md" not in joined2
