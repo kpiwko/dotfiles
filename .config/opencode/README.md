@@ -104,7 +104,16 @@ against `~/.dotfiles` are refused, destinations are confined under
 
 ## GitLab API safety
 
-Agents use `~/.local/bin/sandbox-glab scrubs host, debug, and config override environment variables (`GITLAB_HOST`, `GITLAB_URI`, `GITLAB_URL`, `GL_HOST`, `GLAB_DEBUG_HTTP`, `GLAB_DEBUG`, `DEBUG`, `GLAB_CONFIG_DIR`) from `glab`'s environment (passing auth tokens intentionally to `glab`), and invokes `jq` with a minimal scrubbed environment (`PATH` and `LC_ALL=C.UTF-8` only) so tokens/secrets are never exposed to `jq`.
+Agents use `~/.local/bin/sandbox-glab`:
+
+- `sandbox-glab api <endpoint> [--jq <expr>]` for strictly read-only `GET` requests (allowed in `worker.md` and `zweistein.md`).
+- `sandbox-glab mutate --method POST|PUT|PATCH|DELETE <endpoint> ...` for approval-gated writes (`ask`).
+
+Raw `glab api*` is denied in `worker.md` and `zweistein.md`.
+
+`sandbox-glab` scrubs host, debug, and config override environment variables (`GITLAB_HOST`, `GITLAB_URI`, `GITLAB_URL`, `GL_HOST`, `GLAB_DEBUG_HTTP`, `GLAB_DEBUG`, `DEBUG`, `GLAB_CONFIG_DIR`) before invoking `glab` (passing auth tokens intentionally to `glab`), and runs built-in `--jq` with a minimal environment (`PATH` and `LC_ALL=C.UTF-8` only) so tokens/secrets are never exposed to `jq`.
+
+See `~/.config/dotfiles/docs/adr/0003-read-only-gitlab-wrapper-and-agent-permission-boundary.md`.
 
 ## Local context and oMLX
 
