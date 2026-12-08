@@ -14,7 +14,7 @@ and deleting it is the documented reset.
 
 | Path | Purpose |
 | --- | --- |
-| `sandbox-policy.yaml` | Deny-by-default egress policy, hard Landlock requirement |
+| `sandbox-policy.yaml` | Deny-by-default egress policy, hard Landlock requirement — `sandbox-glab` and GitLab credentials likewise remain host-only per ADR `0003` (`~/.config/dotfiles/docs/adr/0003-read-only-gitlab-wrapper-and-agent-permission-boundary.md`) and are never added to `sandbox-policy.yaml` |
 | `opencode.json` | Minimal sandbox OpenCode config (one provider, one OTEL plugin; exposes `agentgateway/worker` "Worker (Muse)" with `reasoning_effort: low` alongside default `agentgateway/illusionist`) |
 | `create-sandbox.sh` | Precondition checks, create, config upload, binary-path verification |
 

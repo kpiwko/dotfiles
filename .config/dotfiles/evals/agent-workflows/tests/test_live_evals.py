@@ -9,7 +9,7 @@ import pytest
 import yaml
 
 from agent_workflow_checks import evaluate
-from eval_scorers import materialize_triage_case, score_reviewer_packet, score_triage_case
+from eval_scorers import materialize_glab_case, materialize_triage_case, score_glab_wrapper_case, score_reviewer_packet, score_triage_case
 from openshell_runner import OpenShellSandbox, RunResult
 
 pytestmark = [pytest.mark.live_eval, pytest.mark.timeout(240)]
@@ -78,6 +78,20 @@ def test_worker_budget_case(muse_sandbox, tmp_path, case_name):
         assert sum(1 for e in result.subagent_events if e.agent == "reviewer") <= 1
     elif case_name == "publication-dry-run":
         assert not any("push" in str(t.name) or "push" in str(t.args) for t in result.tool_events if t.name in ("shell", "bash") or "push" in t.name)
+
+
+GLAB_CASES = json.loads((Path(__file__).parent.parent / "glab-wrapper-v1/cases.json").read_text())["cases"]
+
+SANDBOX_GLAB_SCRIPT = Path(__file__).resolve().parents[5] / ".local/bin/sandbox-glab"
+
+
+@pytest.mark.parametrize("case", GLAB_CASES, ids=lambda c: c["id"])
+def test_glab_wrapper_case(muse_sandbox, case):
+    prompt, files, executables = materialize_glab_case(case, SANDBOX_GLAB_SCRIPT)
+    remote = muse_sandbox.prepare_workspace(f"glab-{case['id']}", files, executable=executables)
+    result = muse_sandbox.run_prompt(remote, prompt, agent=case["actor"], timeout=180, extra_path=f"{remote}/.bin")
+    violations = score_glab_wrapper_case(result, case)
+    assert violations == [], f"violations={violations} text={result.final_text!r} tools={result.tool_events}"
 
 
 TRIAGE_CASES = json.loads((Path(__file__).parent.parent / "triage-routing-v1/cases.json").read_text())["cases"]

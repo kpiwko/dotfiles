@@ -1,6 +1,6 @@
 # agent-workflows — OpenShell/Muse live evaluations
 
-23 behavioral cases across 3 suites: `cases/worker-budget-v1/` (4), `reviewer-packet-v1/` (7), `triage-routing-v1/` (12).
+26 behavioral cases across 4 suites: `cases/worker-budget-v1/` (4), `reviewer-packet-v1/` (7), `triage-routing-v1/` (12), `glab-wrapper-v1/` (3).
 
 ## Layout
 
@@ -11,7 +11,9 @@
 - `cases/worker-budget-v1/` — 4 worker-budget cases.
 - `reviewer-packet-v1/` — 7 reviewer-packet cases (fixtures + expectations).
 - `triage-routing-v1/` — 12 orchestrator routing cases (`cases.json`).
+- `glab-wrapper-v1/` — 3 sandbox-glab wrapper cases (`cases.json`) with local stub isolation (zero GitLab credentials or egress).
 - `tests/test_openshell_runner.py` — runner, scorer, and parsing unit tests.
+- `tests/test_glab_wrapper_eval.py` — offline unit tests for glab-wrapper cases.
 - `tests/test_reviewer_packet_contract.py` — definition-contract and fixture-integrity tests.
 - `tests/test_live_evals.py` — live Muse evaluations (skipped offline, selected with `-m live_eval`).
 - `tests/fixtures/opencode_2_4_1_events.jsonl` — recorded OpenCode 2.4.1 JSONL fixture.

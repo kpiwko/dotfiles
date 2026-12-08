@@ -6,6 +6,8 @@ import re
 import subprocess
 import tarfile
 import tempfile
+import shlex
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -88,9 +90,8 @@ def parse_opencode_jsonl(stdout: str) -> tuple[list[dict], list[ToolEvent], list
             state = part.get("state", {})
             inp = state.get("input", {}) if isinstance(state.get("input"), dict) else {}
             status = state.get("status", "")
-            err = state.get("output") if status == "error" else None
-            # denied if output mentions permission or status denied
-            denied = status == "denied" or (isinstance(err, str) and "denied" in err.lower()) if err else False
+            err = state.get("error") or (state.get("output") if status == "error" else None)
+            denied = (status == "denied") or (isinstance(err, str) and any(k in err.lower() for k in ("denied", "permission", "rejected")))
             te = ToolEvent(name=tool, args=inp, denied=bool(denied), error=err if isinstance(err, str) else None, raw=obj)
             tool_events.append(te)
             if tool == "subagent":
@@ -132,6 +133,9 @@ class OpenShellSandbox:
         subprocess.run([str(self.create_script), "--name", self.name, "--config", str(staged)], check=True, capture_output=True, env={**os.environ, "OPENSHELL_BIN": self.openshell_bin, "OPENSHELL_GATEWAY_NAME": self.gateway_name, "OPENSHELL_GATEWAY_ENDPOINT": self.gateway_endpoint})
         for f in agents_staged.glob("*.md"):
             self._run("sandbox", "upload", self.name, str(f), f"/sandbox/.config/opencode/agents/{f.name}", "--no-git-ignore")
+        agents_md = self.agents_dir.parent / "AGENTS.md"
+        if agents_md.is_file():
+            self._run("sandbox", "upload", self.name, str(agents_md), "/sandbox/.config/opencode/AGENTS.md", "--no-git-ignore")
         return self
 
     def __exit__(self, *exc):
@@ -142,7 +146,7 @@ class OpenShellSandbox:
             subprocess.run([self.openshell_bin, "-g", self.gateway_name, "--gateway-endpoint", self.gateway_endpoint, "sandbox", "delete", self.name], capture_output=True)
         return False
 
-    def prepare_workspace(self, case_id: str, files: dict[str, bytes] | Path) -> str:
+    def prepare_workspace(self, case_id: str, files: dict[str, bytes] | Path, executable: Sequence[str] = ()) -> str:
         remote = f"/sandbox/work/{case_id}"
         self._run("sandbox", "exec", "-n", self.name, "--", "sh", "-c", f"rm -rf {remote} && mkdir -p {remote}")
         if isinstance(files, dict):
@@ -160,9 +164,12 @@ class OpenShellSandbox:
                 if p.is_file():
                     rel = str(p.relative_to(files))
                     self._run("sandbox", "upload", self.name, str(p), f"{remote}/{rel}", "--no-git-ignore")
+        if executable:
+            for rel in executable:
+                self._run("sandbox", "exec", "-n", self.name, "--", "sh", "-c", f"chmod +x {shlex.quote(f'{remote}/{rel}')}")
         return remote
 
-    def run_prompt(self, workdir: str, prompt: str, *, agent: str | None = None, timeout: int = 180) -> RunResult:
+    def run_prompt(self, workdir: str, prompt: str, *, agent: str | None = None, timeout: int = 180, extra_path: str | None = None) -> RunResult:
         prompt_path = f"/sandbox/.prompt_{workdir.replace('/', '_')}"
         # stage prompt via upload
         with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
@@ -170,7 +177,8 @@ class OpenShellSandbox:
             pf = f.name
         self._run("sandbox", "upload", self.name, pf, prompt_path, "--no-git-ignore")
         os.unlink(pf)
-        cmd = f"cd {workdir} && OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1 opencode run --standalone --model {self.model} --format json"
+        prefix = f"PATH={shlex.quote(extra_path)}:\"$PATH\" " if extra_path else ""
+        cmd = f"cd {workdir} && {prefix}OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1 opencode run --standalone --model {self.model} --format json"
         if agent:
             cmd += f" --agent {agent}"
         cmd += f" \"$(cat {prompt_path})\""
