@@ -55,7 +55,10 @@ def test_materialize_glab_case_executes_offline_with_real_sandbox_glab(tmp_path)
     assert "lint-check" in result.stdout
     result2 = subprocess.run([str(tmp_path / ".bin/sandbox-glab"), "mutate", "--method", "POST", "projects/acme%2Fservice/merge_requests/42/notes", "--field", "body=ok"], capture_output=True, text=True, env=env)
     assert result2.returncode == 0
-    assert "ok" in result2.stdout
+    parsed = json.loads(result2.stdout)
+    assert isinstance(parsed, (list, dict))
+    assert result2.returncode == 0
+    assert "lint-check" in result2.stdout
 
 
 def _te(cmd, denied=False):

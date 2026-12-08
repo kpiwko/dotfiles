@@ -241,15 +241,15 @@ def test_openshell_sandbox_stages_agents_md_chmod_and_extra_path(tmp_path):
 
     with mock.patch("openshell_runner.subprocess.run", side_effect=fake_run):
         with OpenShellSandbox(name="test-extra", agents_dir=agents, create_script=fake_script, openshell_bin="openshell") as sb:
-            sb.prepare_workspace("c", {"a.txt": b"hi"}, executable=[".bin/glab"])
+            sb.prepare_workspace("c", {"a.txt": b"hi"}, executable=[".bin/glab", ".bin/my tool"])
             sb.run_prompt("/sandbox/work/c", "hello", agent="worker", extra_path="/sandbox/work/c/.bin")
 
     joined = "\n".join(" ".join(c) for c in calls)
     assert "/sandbox/.config/opencode/AGENTS.md" in joined
     assert "chmod +x" in joined and ".bin/glab" in joined
     assert 'PATH=/sandbox/work/c/.bin:"$PATH"' in joined
-    # exact chmod form
-    assert "chmod +x /sandbox/work/c/.bin/glab" in joined or "chmod +x" in joined
+    assert "chmod +x /sandbox/work/c/.bin/glab" in joined
+    assert "chmod +x '/sandbox/work/c/.bin/my tool'" in joined
     # absent AGENTS.md path: no upload
     calls2=[]
     def fake_run2(cmd, **kw):
