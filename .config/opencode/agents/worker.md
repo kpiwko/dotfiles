@@ -434,6 +434,9 @@ permissions:
     resource: "sandbox-glab api *"
     effect: allow
   - action: shell
+    resource: "sandbox-glab api *>*"
+    effect: ask
+  - action: shell
     resource: "sandbox-glab mutate*"
     effect: ask
   - action: shell
@@ -443,11 +446,17 @@ permissions:
     resource: "jq*>*"
     effect: ask
   - action: shell
-    resource: "tr*"
+    resource: "tr *"
     effect: allow
   - action: shell
-    resource: "cut*"
+    resource: "tr *>*"
+    effect: ask
+  - action: shell
+    resource: "cut *"
     effect: allow
+  - action: shell
+    resource: "cut *>*"
+    effect: ask
   - action: shell
     resource: "limactl list*"
     effect: allow
