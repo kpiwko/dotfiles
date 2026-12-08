@@ -108,7 +108,7 @@ OpenCode configuration is under `~/.config/opencode/`:
 - configuration: `~/.config/opencode/opencode.jsonc`
 - agents: `~/.config/opencode/agents/`
 - skills: `~/.config/opencode/skills/`
-- sandbox commands: `sandbox-find` and `sandbox-git`
+- sandbox commands: `sandbox-find`, `sandbox-git`, and `sandbox-glab`
 
 See `.config/opencode/README.md` for the provider boundary, agents, skills,
 ADRs, model routing, and verification steps.

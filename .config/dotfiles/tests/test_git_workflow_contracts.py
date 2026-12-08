@@ -1144,3 +1144,38 @@ def test_no_duplicate_rules() -> None:
         for a, r, e in rules:
             assert (a, r) not in seen, (a, r)
             seen.add((a, r))
+
+
+# --- sandbox-glab & agent permission tightening (ADR 0003) ---
+
+def test_sandbox_glab_permissions() -> None:
+    for txt in (WORKER, ZWEISTEIN):
+        rules = frontmatter_permission_rules(txt)
+        assert resolve_permission(rules, "glab api projects/foo/pipelines") == "deny"
+        assert resolve_permission(rules, "sandbox-glab --help") == "allow"
+        assert resolve_permission(rules, "sandbox-glab -h") == "allow"
+        assert resolve_permission(rules, "sandbox-glab api projects/foo/pipelines") == "allow"
+        assert resolve_permission(rules, "sandbox-glab mutate --method POST projects/foo/notes") == "ask"
+        for c in ["glab ci get", "glab ci list", "glab ci status", "glab ci trace"]:
+            assert resolve_permission(rules, c) == "allow", c
+        for c in ["glab ci cancel","glab ci delete","glab ci retry","glab ci run","glab ci run-trig","glab ci trigger","glab ci artifact","glab ci lint","glab ci view"]:
+            assert resolve_permission(rules, c) == "ask", c
+        assert resolve_permission(rules, "glab mr note 123") == "ask"
+        assert resolve_permission(rules, "jq '.id'") == "allow"
+        assert resolve_permission(rules, "jq '.id' > out.json") == "ask"
+        assert resolve_permission(rules, "tr -d '\r'") == "allow"
+        assert resolve_permission(rules, "cut -d: -f1") == "allow"
+        assert resolve_permission(rules, "limactl list") == "allow"
+        assert resolve_permission(rules, "limactl shell devcluster ls") == "deny"
+        assert resolve_permission(rules, "limactl stop devcluster") == "ask"
+    rules = frontmatter_permission_rules(WORKER)
+    for c in ["python3 -c 'print(1)'","curl https://example.com","sed -i '' s/a/b/ f","sort -o out f","uniq a b","sh -c true"]:
+        assert resolve_permission(rules, c) == "ask", c
+    assert resolve_permission(rules, "find .") == "deny"
+
+def test_docs_mention_sandbox_glab() -> None:
+    import pathlib
+    agents_md = pathlib.Path(ROOT / ".config/opencode/AGENTS.md").read_text()
+    for txt in (agents_md, WORKER, ZWEISTEIN):
+        assert "sandbox-glab api" in txt
+        assert "sandbox-glab mutate" in txt
