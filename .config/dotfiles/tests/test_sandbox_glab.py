@@ -1,5 +1,5 @@
 from __future__ import annotations
-import os, stat, shutil, subprocess, json
+import os, subprocess
 from pathlib import Path
 import pytest
 from conftest import BIN, run_script
@@ -10,7 +10,7 @@ def make_glab_stub(stubs: Path, log: Path):
     stubs.mkdir(parents=True, exist_ok=True)
     jq_log=str(log.parent/"jq.log"); jq_env_log=str(log.parent/"jq_env.log")
     p=stubs/"glab"
-    p.write_text('#!/bin/sh\nset -eu\n: > "$GLAB_LOG"\nenv > "$GLAB_ENV_LOG"\nprintf "%s\\n" "$*" >>"$GLAB_LOG"\nif [ -n "${GLAB_EXIT_CODE:-}" ]; then printf "%s" "${GLAB_BODY:-}"; exit "$GLAB_EXIT_CODE"; fi\nprintf "%s" "${GLAB_BODY:-{}"}\n')
+    p.write_text('#!/bin/sh\nset -eu\n: > "$GLAB_LOG"\nenv > "$GLAB_ENV_LOG"\nprintf "%s\\n" "$*" >>"$GLAB_LOG"\nif [ -n "${GLAB_EXIT_CODE:-}" ]; then printf "%s" "${GLAB_BODY-}"; exit "$GLAB_EXIT_CODE"; fi\nif [ -z "${GLAB_BODY+x}" ]; then printf "{}\\n"; else printf "%s" "$GLAB_BODY"; fi\n')
     p.chmod(0o755)
     jq=stubs/"jq"
     jq.write_text(f'#!/bin/sh\nenv > "{jq_env_log}"\nprintf "%s\\n" "$*" >>"{jq_log}"\ncat\n')
