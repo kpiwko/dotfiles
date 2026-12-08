@@ -1168,6 +1168,11 @@ def test_sandbox_glab_permissions() -> None:
         assert resolve_permission(rules, "limactl list") == "allow"
         assert resolve_permission(rules, "limactl shell devcluster ls") == "deny"
         assert resolve_permission(rules, "limactl stop devcluster") == "ask"
+        assert resolve_permission(rules, "truncate -s 0 foo") == "ask"
+        assert resolve_permission(rules, "trash foo") == "ask"
+        assert resolve_permission(rules, "tr -d '\r' > out.txt") == "ask"
+        assert resolve_permission(rules, "cut -d: -f1 > out.txt") == "ask"
+        assert resolve_permission(rules, "sandbox-glab api projects/foo > out.json") == "ask"
     rules = frontmatter_permission_rules(WORKER)
     for c in ["python3 -c 'print(1)'","curl https://example.com","sed -i '' s/a/b/ f","sort -o out f","uniq a b","sh -c true"]:
         assert resolve_permission(rules, c) == "ask", c

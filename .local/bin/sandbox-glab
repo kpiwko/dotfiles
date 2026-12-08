@@ -112,7 +112,6 @@ def handle_api(args):
     # manual parser
     paginate=False; output=None; include=False; placeholders=[]; jq_filter=None; raw_output=False
     endpoint=None
-    mutating_flags={"-X","--method","-f","--raw-field","-F","--field","--form","--input","-H","--header","--hostname","--silent"}
     i=0
     while i<len(args):
         a=args[i]
@@ -128,20 +127,21 @@ def handle_api(args):
         elif a in ("-i","--include"):
             include=True; i+=1
         elif a == "--placeholder" or a.startswith("--placeholder="):
-            if "=" in a and not a.startswith("--placeholder="):
-                # --placeholder without =? shouldn't happen
-                pass
             if a=="--placeholder":
                 if i+1>=len(args): eprint("error: --placeholder requires value"); sys.exit(2)
                 spec=args[i+1]; i+=2
             elif a.startswith("--placeholder="):
                 spec=a.split("=",1)[1]; i+=1
             else: eprint(f"error: unknown flag {a}"); sys.exit(2)
-            validate_placeholder(spec); placeholders.append(spec)
+            validate_placeholder(spec)
+            pname=spec.split("=",1)[0]
+            if any(p.split("=",1)[0]==pname for p in placeholders):
+                eprint(f"error: duplicate placeholder '{pname}'"); sys.exit(2)
+            placeholders.append(spec)
         elif a == "--jq" or a.startswith("--jq="):
             if a=="--jq":
                 if i+1>=len(args): eprint("error: --jq requires value"); sys.exit(2)
-                jq_filter=args[i+1]; 
+                jq_filter=args[i+1];
                 if jq_filter=="": eprint("error: --jq filter must not be empty"); sys.exit(2)
                 i+=2
             elif a.startswith("--jq="):
@@ -152,14 +152,11 @@ def handle_api(args):
         elif a in ("-r","--raw-output"):
             raw_output=True; i+=1
         elif a.startswith("-"):
-            # check mutating flags hint
             for mf in ("-X","--method","-f","--raw-field","-F","--field","--form","--input","-H","--header","--hostname","--silent"):
                 if a==mf or a.startswith(mf+"="):
                     eprint(f"error: flag {a} not allowed with 'api'; use sandbox-glab mutate"); sys.exit(2)
-            # bundled short flags
             if a.startswith("-") and not a.startswith("--") and len(a)>2:
                 eprint(f"error: bundled short flags not allowed: {a}"); sys.exit(2)
-            # also single char mutating like -X etc length 2 but already handled; unknown
             eprint(f"error: unknown flag {a}"); sys.exit(2)
         else:
             if endpoint is not None: eprint("error: multiple endpoints"); sys.exit(2)
@@ -168,12 +165,15 @@ def handle_api(args):
     if include and jq_filter is not None: eprint("error: --include cannot be combined with --jq"); sys.exit(2)
     if endpoint is None: eprint("error: endpoint required"); sys.exit(2)
     validate_endpoint(endpoint)
-    # F2: validate substituted endpoint
-    sub_ep=endpoint
-    for spec in placeholders:
-        n,v=spec.split("=",1)
-        sub_ep=sub_ep.replace(":"+n, v)
-    validate_endpoint(sub_ep)
+    # single-pass placeholder substitution on path only
+    q_idx=endpoint.find("?"); h_idx=endpoint.find("#")
+    cut=len(endpoint)
+    if q_idx!=-1: cut=min(cut,q_idx)
+    if h_idx!=-1: cut=min(cut,h_idx)
+    path_part=endpoint[:cut]; suffix=endpoint[cut:]
+    pm={s.split("=",1)[0]:s.split("=",1)[1] for s in placeholders}
+    sub_path=re.sub(r":([A-Za-z_][A-Za-z0-9_]*)", lambda m: pm.get(m.group(1), m.group(0)), path_part)
+    validate_endpoint(sub_path+suffix)
     glab_argv=["glab","api","--method","GET"]
     if paginate: glab_argv.append("--paginate")
     if output: glab_argv.extend(["--output",output])
@@ -196,8 +196,6 @@ def handle_mutate(args):
             method=args[i+1].upper(); i+=2
         elif a.startswith("--method=") or a.startswith("-X="):
             method=a.split("=",1)[1].upper(); i+=1
-        elif a=="--method" or a=="-X":
-            pass
         elif a in ("-f","--raw-field"):
             if i+1>=len(args): eprint("error: flag requires value"); sys.exit(2)
             raw_fields.append(args[i+1]); i+=2
@@ -243,7 +241,11 @@ def handle_mutate(args):
             elif a.startswith("--placeholder="):
                 spec=a.split("=",1)[1]; i+=1
             else: eprint(f"error: unknown flag {a}"); sys.exit(2)
-            validate_placeholder(spec); placeholders.append(spec)
+            validate_placeholder(spec)
+            pname=spec.split("=",1)[0]
+            if any(p.split("=",1)[0]==pname for p in placeholders):
+                eprint(f"error: duplicate placeholder '{pname}'"); sys.exit(2)
+            placeholders.append(spec)
         elif a == "--jq" or a.startswith("--jq="):
             if a=="--jq":
                 if i+1>=len(args): eprint("error: --jq requires value"); sys.exit(2)
@@ -274,11 +276,14 @@ def handle_mutate(args):
     if include and jq_filter is not None: eprint("error: --include cannot be combined with --jq"); sys.exit(2)
     if endpoint is None: eprint("error: endpoint required"); sys.exit(2)
     validate_endpoint(endpoint)
-    sub_ep=endpoint
-    for spec in placeholders:
-        n,v=spec.split("=",1)
-        sub_ep=sub_ep.replace(":"+n, v)
-    validate_endpoint(sub_ep)
+    q_idx=endpoint.find("?"); h_idx=endpoint.find("#")
+    cut=len(endpoint)
+    if q_idx!=-1: cut=min(cut,q_idx)
+    if h_idx!=-1: cut=min(cut,h_idx)
+    path_part=endpoint[:cut]; suffix=endpoint[cut:]
+    pm={s.split("=",1)[0]:s.split("=",1)[1] for s in placeholders}
+    sub_path=re.sub(r":([A-Za-z_][A-Za-z0-9_]*)", lambda m: pm.get(m.group(1), m.group(0)), path_part)
+    validate_endpoint(sub_path+suffix)
     glab_argv=["glab","api","--method",method]
     for v in raw_fields: glab_argv.extend(["--raw-field",v])
     for v in fields: glab_argv.extend(["--field",v])
