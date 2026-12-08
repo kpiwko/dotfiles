@@ -59,4 +59,5 @@ design document or ADR the team chose to keep, not in a session artifact.
 - Use `sandbox-glab api <endpoint> [--jq <expr>]` for all read-only GitLab API queries (do not invoke raw `glab api`, which is denied; do not pipe GitLab JSON into `python3 -c` — use `sandbox-glab api ... --jq` or `jq`).
 - Use `sandbox-glab mutate --method POST|PUT|PATCH|DELETE <endpoint> ...` for approval-gated GitLab API mutations.
 - If a raw `glab api` call is denied by permissions (even if referenced by a project-local skill), redo the operation through `sandbox-glab api` (reads) or `sandbox-glab mutate` (approved writes) instead of working around the denial.
+- Do not append `2>&1` to `sandbox-glab api` calls (the shell tool already captures stdout and stderr, and `>` triggers the file-redirect prompt), and slice trace output with `head`, `tail`, or `grep` rather than `sed -n` (which requires approval).
 - See `~/.config/dotfiles/docs/adr/0003-read-only-gitlab-wrapper-and-agent-permission-boundary.md` for the full contract.
