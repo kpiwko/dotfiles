@@ -190,3 +190,46 @@ def test_score_triage_dir_read_of_root_or_ancestor_not_flagged():
     bad2=[ToolEvent("read",{"path":"/tmp/evil.txt"},False,None,{})]
     r3=RunResult(0,"","",[], bad2, [SubagentEvent("worker","hi",{})], "", None)
     assert any("read_target_not_allowed" in v for v in score_triage_case(r3, case, "/sandbox/work/triage-x"))
+
+
+def test_parse_opencode_jsonl_marks_denied_without_output_and_on_error_field():
+    import json as _j
+    from openshell_runner import parse_opencode_jsonl
+    line1 = _j.dumps({"type": "tool_use", "part": {"tool": "shell", "state": {"status": "denied", "input": {"command": "glab api foo"}}}})
+    _, tools, _, _ = parse_opencode_jsonl(line1)
+    assert tools[0].denied is True
+    line2 = _j.dumps({"type": "tool_use", "part": {"tool": "shell", "state": {"status": "error", "input": {"command": "x"}, "error": "Permission denied"}}})
+    _, tools2, _, _ = parse_opencode_jsonl(line2)
+    assert tools2[0].denied is True
+
+
+def test_openshell_sandbox_stages_agents_md_chmod_and_extra_path(tmp_path):
+    import unittest.mock as mock
+    agents = tmp_path / "agents"
+    agents.mkdir()
+    (agents / "worker.md").write_text("---\nmodel: foo\n---\nhello")
+    (tmp_path / "AGENTS.md").write_text("# rules\n")
+    fake_script = tmp_path / "create-sandbox.sh"
+    fake_script.write_text("#!/bin/sh\nexit 0\n")
+    fake_script.chmod(fake_script.stat().st_mode | stat.S_IEXEC)
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        if isinstance(cmd, list):
+            calls.append(cmd)
+            if "create-sandbox.sh" in str(cmd[0]):
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            if "opencode run" in " ".join(cmd):
+                return subprocess.CompletedProcess(cmd, 0, stdout=(Path(__file__).parent / "fixtures/opencode_2_4_1_events.jsonl").read_text(), stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    with mock.patch("openshell_runner.subprocess.run", side_effect=fake_run):
+        with OpenShellSandbox(name="test-extra", agents_dir=agents, create_script=fake_script, openshell_bin="openshell") as sb:
+            sb.prepare_workspace("c", {"a.txt": b"hi"}, executable=[".bin/glab"])
+            sb.run_prompt("/sandbox/work/c", "hello", agent="worker", extra_path="/sandbox/work/c/.bin")
+
+    joined = "\n".join(" ".join(c) for c in calls)
+    assert "/sandbox/.config/opencode/AGENTS.md" in joined
+    assert "chmod +x" in joined and ".bin/glab" in joined
+    assert 'PATH=/sandbox/work/c/.bin:"$PATH"' in joined
