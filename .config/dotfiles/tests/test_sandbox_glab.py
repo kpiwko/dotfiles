@@ -42,7 +42,7 @@ def make_stubs(stubs: Path, tmp_path: Path) -> None:
         '  printf \'%s\' "${GLAB_BODY-}"\n'
         '  exit "$GLAB_EXIT_CODE"\n'
         'fi\n'
-        'printf \'%s\' "${GLAB_BODY-{"ok":1}}"\n'
+        'if [ -z "${GLAB_BODY+x}" ]; then printf \'%s\' \'{"ok":1}\'; else printf \'%s\' "$GLAB_BODY"; fi\n'
     )
     glab_stub.chmod(0o755)
 
@@ -77,7 +77,8 @@ def glab_env(tmp_path: Path, clean_env: dict[str, str]) -> dict[str, str]:
 
 @pytest.mark.binary("sandbox-glab")
 def test_executable():
-    assert oct(SCRIPT.stat().st_mode)[-3:] == "755"
+    assert os.access(SCRIPT, os.X_OK)
+    assert os.stat(SCRIPT).st_mode & 0o100 == 0o100
 
 
 @pytest.mark.binary("sandbox-glab")
@@ -194,7 +195,7 @@ def test_api_rejects_f1_paginate_edge_cases_reject(tmp_path, glab_env, args):
 
 
 @pytest.mark.binary("sandbox-glab")
-def test_api_rejects_f1_paginate_edge_cases_single_p(tmp_path, glab_env):
+def test_api_accepts_single_letter_endpoint_without_paginate(tmp_path, glab_env):
     result = run_script(SCRIPT, "api", "p", env=glab_env)
     assert result.returncode == 0
     log = (tmp_path / "glab.log").read_text()
@@ -269,7 +270,6 @@ def test_mutate_validation_and_stdin_forwarding(tmp_path, glab_env):
 
     # Valid POST with --input - and stdin forwarding
     glab_env["GLAB_CAPTURE_STDIN"] = "1"
-    stubs_path = tmp_path / "stubs"
     env2 = glab_env.copy()
     result = subprocess.run(
         [str(SCRIPT), "mutate", "--method", "POST", "--input", "-", "projects/1"],
