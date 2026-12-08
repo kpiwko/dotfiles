@@ -102,6 +102,10 @@ against `~/.dotfiles` are refused, destinations are confined under
 `worktree` operations are approval-gated. Raw `git`, `dotfiles-git`, and the former
 `sandbox-git-push` path are not part of the implementation workflow.
 
+## GitLab API safety
+
+Agents use `~/.local/bin/sandbox-glab` for GitLab API access: `sandbox-glab api <endpoint> [--jq <expr>]` for read-only GETs and `sandbox-glab mutate --method POST|PUT|PATCH|DELETE ...` for approval-gated writes. Raw `glab api*` is denied in `worker.md`/`zweistein.md`; the wrapper scrubs `GITLAB_TOKEN`/`GLAB_TOKEN` from the environment and delegates to `glab` with explicit allowlisting. See ADR `0003` at `~/.config/dotfiles/docs/adr/0003-read-only-gitlab-wrapper-and-agent-permission-boundary.md`.
+
 ## Local context and oMLX
 
 The local implementation model advertises a 90k context with an 8k compaction

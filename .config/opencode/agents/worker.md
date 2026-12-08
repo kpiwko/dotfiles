@@ -80,7 +80,19 @@ permissions:
     resource: "glab auth status*"
     effect: allow
   - action: shell
-    resource: "glab ci *"
+    resource: "glab api*"
+    effect: deny
+  - action: shell
+    resource: "glab ci get*"
+    effect: allow
+  - action: shell
+    resource: "glab ci list*"
+    effect: allow
+  - action: shell
+    resource: "glab ci status*"
+    effect: allow
+  - action: shell
+    resource: "glab ci trace*"
     effect: allow
   - action: shell
     resource: "glab label list*"
@@ -90,7 +102,7 @@ permissions:
     effect: allow
   - action: shell
     resource: "glab mr note*"
-    effect: allow
+    effect: ask
   - action: shell
     resource: "glab repo view*"
     effect: allow
@@ -413,6 +425,33 @@ permissions:
     resource: "sandbox-git --expect-root* filter-branch *"
     effect: ask
   - action: shell
+    resource: "sandbox-glab --help"
+    effect: allow
+  - action: shell
+    resource: "sandbox-glab -h"
+    effect: allow
+  - action: shell
+    resource: "sandbox-glab api *"
+    effect: allow
+  - action: shell
+    resource: "sandbox-glab mutate*"
+    effect: ask
+  - action: shell
+    resource: "jq*"
+    effect: allow
+  - action: shell
+    resource: "jq*>*"
+    effect: ask
+  - action: shell
+    resource: "tr*"
+    effect: allow
+  - action: shell
+    resource: "cut*"
+    effect: allow
+  - action: shell
+    resource: "limactl list*"
+    effect: allow
+  - action: shell
     resource: "tail*"
     effect: allow
   - action: shell
@@ -642,6 +681,12 @@ rewrites, and force operations are not part of returning to a base branch or
 finishing a task unless they are explicitly in scope with approval.
 
 Report validation as successful only when you ran it and observed success.
+
+## GitLab execution discipline
+
+- Use `sandbox-glab api <endpoint> [--jq <expr>]` for read-only GitLab API queries and `sandbox-glab mutate --method POST|PUT|PATCH|DELETE ...` for approval-gated writes.
+- If a raw `glab api` call is denied by permissions, redo it via `sandbox-glab` instead of bypassing the denial with another tool or interpreter; report any denied call.
+- Prefer `sandbox-glab api ... --jq` or `jq` over `| python3 -c` / `| python3 -m json.tool`, and do not append `; echo "EXIT:$?"` or write scratch temp files (`> /tmp/...`) just to inspect JSON.
 
 ## Handoff tiers
 

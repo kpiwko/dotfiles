@@ -35,6 +35,186 @@ permissions:
     resource: "nerdctl*"
     effect: deny
   - action: shell
+    resource: "glab api*"
+    effect: deny
+  - action: shell
+    resource: "sandbox-glab --help"
+    effect: allow
+  - action: shell
+    resource: "sandbox-glab -h"
+    effect: allow
+  - action: shell
+    resource: "sandbox-glab api *"
+    effect: allow
+  - action: shell
+    resource: "sandbox-glab mutate*"
+    effect: ask
+  - action: shell
+    resource: "cat*"
+    effect: allow
+  - action: shell
+    resource: "cat*>*"
+    effect: ask
+  - action: shell
+    resource: "command -v*"
+    effect: allow
+  - action: shell
+    resource: "cut*"
+    effect: allow
+  - action: shell
+    resource: "diff*"
+    effect: allow
+  - action: shell
+    resource: "gh auth status*"
+    effect: allow
+  - action: shell
+    resource: "gh pr list*"
+    effect: allow
+  - action: shell
+    resource: "gh pr view*"
+    effect: allow
+  - action: shell
+    resource: "gh repo view*"
+    effect: allow
+  - action: shell
+    resource: "gh pr create*"
+    effect: ask
+  - action: shell
+    resource: "gh pr edit*"
+    effect: ask
+  - action: shell
+    resource: "gh pr merge*"
+    effect: ask
+  - action: shell
+    resource: "glab auth status*"
+    effect: allow
+  - action: shell
+    resource: "glab ci get*"
+    effect: allow
+  - action: shell
+    resource: "glab ci list*"
+    effect: allow
+  - action: shell
+    resource: "glab ci status*"
+    effect: allow
+  - action: shell
+    resource: "glab ci trace*"
+    effect: allow
+  - action: shell
+    resource: "glab label list*"
+    effect: allow
+  - action: shell
+    resource: "glab mr list*"
+    effect: allow
+  - action: shell
+    resource: "glab mr diff*"
+    effect: allow
+  - action: shell
+    resource: "glab mr show*"
+    effect: allow
+  - action: shell
+    resource: "glab mr view*"
+    effect: allow
+  - action: shell
+    resource: "glab repo view*"
+    effect: allow
+  - action: shell
+    resource: "glab mr create*"
+    effect: ask
+  - action: shell
+    resource: "glab mr merge*"
+    effect: ask
+  - action: shell
+    resource: "glab mr note*"
+    effect: ask
+  - action: shell
+    resource: "glab mr update*"
+    effect: ask
+  - action: shell
+    resource: "grep*"
+    effect: allow
+  - action: shell
+    resource: "head*"
+    effect: allow
+  - action: shell
+    resource: "jq*"
+    effect: allow
+  - action: shell
+    resource: "jq*>*"
+    effect: ask
+  - action: shell
+    resource: "tr*"
+    effect: allow
+  - action: shell
+    resource: "limactl list*"
+    effect: allow
+  - action: shell
+    resource: "ls*"
+    effect: allow
+  - action: shell
+    resource: "pwd*"
+    effect: allow
+  - action: shell
+    resource: "tail*"
+    effect: allow
+  - action: shell
+    resource: "wc*"
+    effect: allow
+  - action: shell
+    resource: "which*"
+    effect: allow
+  - action: shell
+    resource: "bats*"
+    effect: allow
+  - action: shell
+    resource: "cargo build*"
+    effect: allow
+  - action: shell
+    resource: "cargo check*"
+    effect: allow
+  - action: shell
+    resource: "cargo test*"
+    effect: allow
+  - action: shell
+    resource: "go test*"
+    effect: allow
+  - action: shell
+    resource: "just*"
+    effect: allow
+  - action: shell
+    resource: "make*"
+    effect: allow
+  - action: shell
+    resource: "npm run*"
+    effect: allow
+  - action: shell
+    resource: "npm test*"
+    effect: allow
+  - action: shell
+    resource: "npx*"
+    effect: allow
+  - action: shell
+    resource: "pnpm test*"
+    effect: allow
+  - action: shell
+    resource: "pytest*"
+    effect: allow
+  - action: shell
+    resource: "tox*"
+    effect: allow
+  - action: shell
+    resource: "uv run *"
+    effect: allow
+  - action: shell
+    resource: "uv sync*"
+    effect: allow
+  - action: shell
+    resource: ".venv/bin/*"
+    effect: allow
+  - action: shell
+    resource: "yarn test*"
+    effect: allow
+  - action: shell
     resource: "devcluster-kubectl*"
     effect: allow
   - action: shell
@@ -319,6 +499,7 @@ explicit parent-facing report.
   do not append `printf` to expose `$?`.
 - Destructive Git operations require the permission prompt; never bypass it by
   chaining commands or invoking another shell.
+- Use `sandbox-glab api <endpoint> [--jq <expr>]` for read-only GitLab API queries and `sandbox-glab mutate` for approval-gated writes; never invoke raw `glab api` (denied); prefer `sandbox-glab api ... --jq` or `jq` over `| python3 -c`.
 - Use `devcluster-kubectl` as the only interface to the local cluster. Never use
   raw `kubectl`, `limactl shell devcluster`, `k3s`, `crictl`, `ctr`, `nerdctl`,
   or `sudo` to bypass it.
