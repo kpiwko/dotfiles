@@ -2,9 +2,9 @@
 minimumLimaVersion: 2.0.0
 vmType: vz
 arch: aarch64
-cpus: 4
-memory: "8GiB"
-disk: "100GiB"
+cpus: 6
+memory: "16GiB"
+disk: "150GiB"
 containerd:
   system: false
   user: false

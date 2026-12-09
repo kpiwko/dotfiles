@@ -6,7 +6,7 @@ Accepted
 
 ## Context
 
-The workstation's `cluster` role runs a dedicated single-node Lima (`vz`, `aarch64`) VM named `devcluster` (`~/.config/lima/devcluster.yaml`, 4 CPUs, 8 GiB RAM, 100 GiB disk) hosting k3s with embedded containerd (MLflow, AgentGateway, OTel Collector, MCP servers, Agent Sandbox, and OpenShell Gateway). Separately, local container workflows on macOS currently run a second Linux VM via `podman machine` (`podman-machine-default`, `libkrun`), duplicating host memory, CPU, disk, and VM lifecycle management.
+The workstation's `cluster` role runs a dedicated single-node Lima (`vz`, `aarch64`) VM named `devcluster` (`~/.config/lima/devcluster.yaml`, 6 CPUs, 16 GiB RAM, 150 GiB disk) hosting k3s with embedded containerd (MLflow, AgentGateway, OTel Collector, MCP servers, Agent Sandbox, and OpenShell Gateway). Separately, local container workflows on macOS currently run a second Linux VM via `podman machine` (`podman-machine-default`, `libkrun`), duplicating host memory, CPU, disk, and VM lifecycle management.
 
 Consolidating rootless Podman into the existing `devcluster` Lima VM must satisfy seven verified technical and security constraints:
 
@@ -153,7 +153,7 @@ Consolidating rootless Podman into the existing `devcluster` Lima VM must satisf
 
 - Bare `podman run -p 8080:80` (binding `0.0.0.0`) is not forwarded to macOS; users and Compose files must bind loopback explicitly (`-p 127.0.0.1:8080:80`).
 - Host bind mounts are restricted to `~/devel`; bind-mounting files outside `~/devel` (such as `$HOME` or `/private/var/folders`) fails unless moved under `~/devel` (while `podman build` continues to work from any directory).
-- Sharing 4 CPUs / 8 GiB RAM / 100 GiB disk between k3s and heavy Podman builds/containers may eventually warrant tuning `cpus`/`memory` in `devcluster.yaml` (applicable via `devcluster sync-config --restart`).
+- Sharing 6 CPUs / 16 GiB RAM / 150 GiB disk between k3s and heavy Podman builds/containers may eventually warrant tuning `cpus`/`memory` in `devcluster.yaml` (applicable via `devcluster sync-config --restart`).
 - Apple VZ `virtiofs` does not support `:Z`/`:z` SELinux relabeling; bind-mounted containers on CentOS Stream 9 may require scoped `--security-opt label=disable` depending on guest `virtiofs` SELinux context.
 
 ## Constraints
