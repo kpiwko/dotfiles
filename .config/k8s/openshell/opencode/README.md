@@ -100,7 +100,7 @@ The default name is `opencode-dev`; use `--name` for a second sandbox:
 
    Pinned by digest, never by tag: a retagged image could move the binary path
    the policy matches on, which would turn every request into a denial. Flags are
-   `--cpu 1 --memory 2Gi` (Guaranteed QoS; `2Gi` default leaves >3 GiB headroom on the 4 vCPU / 7.4 GiB devcluster node, `1Gi` risked OOMKill) `--detach --restart-policy never --policy
+   `--cpu 1 --memory 2Gi` (Guaranteed QoS; `2Gi` default leaves >3 GiB headroom on the 4 vCPU / 7.4 GiB devcluster node, `1Gi` risked OOMKill), `--detach --restart-policy never --policy
    sandbox-policy.yaml`, with `HOME=/sandbox`, `AGENTGATEWAY_BASE_URL`, `AGENTGATEWAY_GEMINI_BASE_URL`, and
    `OPENCODE_OTLP_ENDPOINT` supplied as non-secret `--env` values, and the main
    process `-- sleep infinity`. Override with `--cpu QTY` / `--memory QTY`; use `--config PATH` and `--config-only` per below.
