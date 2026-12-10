@@ -21,7 +21,7 @@ Available agents: orchestrator (triage, delegation to @worker/@planner/@reviewer
 
 ## Documentation Map
 
-Read the narrowest document before changing an area. Keep stage docs current; prefer `~/.config/k8s/openshell/opencode/README.md` and `sandbox-policy.yaml`.
+Read the narrowest project README or ADR inside `/sandbox` before changing an area.
 
 ## Secret Hygiene
 
