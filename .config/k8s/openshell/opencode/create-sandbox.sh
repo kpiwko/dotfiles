@@ -56,22 +56,35 @@ IMAGE="ghcr.io/kpiwko/opencode-sandbox@sha256:98e59336738190566517870f425ec5c5be
 OPENCODE_BINARY="/usr/local/bin/opencode"
 
 SANDBOX_HOME="/sandbox"
-REMOTE_CONFIG="$SANDBOX_HOME/.config/opencode/opencode.json"
+CONFIG_DIR="$SCRIPT_DIR/config"
+REMOTE_CONFIG_DIR="$SANDBOX_HOME/.config/opencode"
+REMOTE_CONFIG="$REMOTE_CONFIG_DIR/opencode.json"
 BASE_URL="http://agentgateway.ai-dev.svc.cluster.local:4000/v1"
+GEMINI_BASE_URL="http://agentgateway.ai-dev.svc.cluster.local:4000/v1beta"
 OTLP_ENDPOINT="http://otel-collector.ai-dev.svc.cluster.local:4318"
 
 NAME_DEFAULT="opencode-dev"
 NAME="$NAME_DEFAULT"
+CPU_DEFAULT="1"
+CPU="$CPU_DEFAULT"
+MEMORY_DEFAULT="2Gi"
+MEMORY="$MEMORY_DEFAULT"
+CONFIG_ONLY=0
 
 usage() {
     cat >&2 <<EOF
-usage: create-sandbox.sh [--name NAME] [--gateway-endpoint URL] [--config PATH]
+usage: create-sandbox.sh [--name NAME] [--gateway-endpoint URL] [--config PATH] [--config-only] [--cpu QTY] [--memory QTY]
 
   --name NAME             sandbox name (default: $NAME_DEFAULT)
   --gateway-endpoint URL  OpenShell gateway endpoint to operate on (default:
                           $GATEWAY_ENDPOINT_DEFAULT). Override for the whole
                           shell with OPENSHELL_GATEWAY_ENDPOINT=<url>; the flag
                           wins over that variable.
+
+  --config PATH           OpenCode config to upload (default: $SCRIPT_DIR/opencode.json)
+  --config-only           upload only opencode.json, skip config/ assets
+  --cpu QTY               CPU request/limit (default: $CPU_DEFAULT)
+  --memory QTY            memory request/limit (default: $MEMORY_DEFAULT)
 
   The registration named by OPENSHELL_GATEWAY_NAME (default: $GATEWAY_NAME_DEFAULT)
   supplies the mTLS material; both flags are sent on every call.
@@ -100,6 +113,20 @@ while [[ $# -gt 0 ]]; do
             CONFIG="$2"
             shift 2
             ;;
+        --config-only)
+            CONFIG_ONLY=1
+            shift
+            ;;
+        --cpu)
+            [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || { usage; exit 2; }
+            CPU="$2"
+            shift 2
+            ;;
+        --memory)
+            [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || { usage; exit 2; }
+            MEMORY="$2"
+            shift 2
+            ;;
         -h|--help)
             usage
             exit 0
@@ -119,6 +146,12 @@ fi
 
 if [[ ! -f "$CONFIG" ]]; then
     die "OpenCode config not found at $CONFIG"
+fi
+
+if [[ "$CONFIG_ONLY" -eq 0 ]]; then
+    [[ -f "$CONFIG_DIR/AGENTS.md" ]] || die "config asset missing: $CONFIG_DIR/AGENTS.md"
+    [[ -d "$CONFIG_DIR/agents" ]] || die "config asset missing: $CONFIG_DIR/agents"
+    [[ -d "$CONFIG_DIR/skills" ]] || die "config asset missing: $CONFIG_DIR/skills"
 fi
 
 if [[ -z "${AGENTGATEWAY_API_KEY:-}" ]]; then
@@ -142,13 +175,14 @@ echo "create-sandbox: creating '$NAME' on $GATEWAY_ENDPOINT from $IMAGE"
 "$OPENSHELL_BIN" -g "$GATEWAY_NAME" --gateway-endpoint "$GATEWAY_ENDPOINT" sandbox create \
     --from "$IMAGE" \
     --name "$NAME" \
-    --cpu 1 \
-    --memory 1Gi \
+    --cpu "$CPU" \
+    --memory "$MEMORY" \
     --detach \
     --restart-policy never \
     --policy "$POLICY" \
     --env "HOME=$SANDBOX_HOME" \
     --env "AGENTGATEWAY_BASE_URL=$BASE_URL" \
+    --env "AGENTGATEWAY_GEMINI_BASE_URL=$GEMINI_BASE_URL" \
     --env "OPENCODE_OTLP_ENDPOINT=$OTLP_ENDPOINT" \
     --env-from AGENTGATEWAY_API_KEY \
     -- sleep infinity
@@ -157,6 +191,15 @@ echo "create-sandbox: creating '$NAME' on $GATEWAY_ENDPOINT from $IMAGE"
 # next invocation rather than lingering as a stale copy from the first one.
 echo "create-sandbox: uploading $CONFIG"
 "$OPENSHELL_BIN" -g "$GATEWAY_NAME" --gateway-endpoint "$GATEWAY_ENDPOINT" sandbox upload "$NAME" "$CONFIG" "$REMOTE_CONFIG" --no-git-ignore
+
+if [[ "$CONFIG_ONLY" -eq 0 ]]; then
+    echo "create-sandbox: uploading $CONFIG_DIR/AGENTS.md"
+    "$OPENSHELL_BIN" -g "$GATEWAY_NAME" --gateway-endpoint "$GATEWAY_ENDPOINT" sandbox upload "$NAME" "$CONFIG_DIR/AGENTS.md" "$REMOTE_CONFIG_DIR/AGENTS.md" --no-git-ignore
+    echo "create-sandbox: uploading $CONFIG_DIR/agents"
+    "$OPENSHELL_BIN" -g "$GATEWAY_NAME" --gateway-endpoint "$GATEWAY_ENDPOINT" sandbox upload "$NAME" "$CONFIG_DIR/agents" "$REMOTE_CONFIG_DIR" --no-git-ignore
+    echo "create-sandbox: uploading $CONFIG_DIR/skills"
+    "$OPENSHELL_BIN" -g "$GATEWAY_NAME" --gateway-endpoint "$GATEWAY_ENDPOINT" sandbox upload "$NAME" "$CONFIG_DIR/skills" "$REMOTE_CONFIG_DIR" --no-git-ignore
+fi
 
 # The policy matches egress on the binary path. If the image puts OpenCode
 # somewhere else, every request is denied and the sandbox merely looks broken;

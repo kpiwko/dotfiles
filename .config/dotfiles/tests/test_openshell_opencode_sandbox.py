@@ -298,7 +298,7 @@ def test_create_sandbox_dispatches_pinned_create_argv(
     assert set(digest) <= set("0123456789abcdef")
     assert create[4:6] == ["--name", "opencode-dev"]
     assert create[6:8] == ["--cpu", "1"]
-    assert create[8:10] == ["--memory", "1Gi"]
+    assert create[8:10] == ["--memory", "2Gi"]
     assert "--detach" in create
     assert create[create.index("--restart-policy") + 1] == "never"
     assert create[create.index("--policy") + 1] == str(POLICY)
@@ -312,6 +312,10 @@ def test_create_sandbox_dispatches_pinned_create_argv(
     )
     assert (
         "OPENCODE_OTLP_ENDPOINT=http://otel-collector.ai-dev.svc.cluster.local:4318"
+        in envs
+    )
+    assert (
+        "AGENTGATEWAY_GEMINI_BASE_URL=http://agentgateway.ai-dev.svc.cluster.local:4000/v1beta"
         in envs
     )
     # Everything after `--` is the sandbox's main process: `sleep infinity`,
@@ -366,13 +370,30 @@ def test_create_sandbox_uploads_config_after_create_every_run(
         ["sandbox", "get"],
         ["sandbox", "create"],
         ["sandbox", "upload"],
+        ["sandbox", "upload"],
+        ["sandbox", "upload"],
+        ["sandbox", "upload"],
         ["sandbox", "exec"],
     ]
-    upload = _strip_global_flags(calls[2])
-    assert upload[2] == "opencode-dev"
-    assert upload[3] == str(OPENCODE / "opencode.json")
-    assert upload[4] == "/sandbox/.config/opencode/opencode.json"
-    assert upload[5] == "--no-git-ignore"
+    u1 = _strip_global_flags(calls[2])
+    assert u1[2] == "opencode-dev"
+    assert u1[3] == str(OPENCODE / "opencode.json")
+    assert u1[4] == "/sandbox/.config/opencode/opencode.json"
+    assert u1[5] == "--no-git-ignore"
+    u2 = _strip_global_flags(calls[3])
+    assert u2[3] == str(OPENCODE / "config" / "AGENTS.md")
+    assert u2[4] == "/sandbox/.config/opencode/AGENTS.md"
+    assert u2[5] == "--no-git-ignore"
+    u3 = _strip_global_flags(calls[4])
+    assert u3[3] == str(OPENCODE / "config" / "agents")
+    assert u3[4] == "/sandbox/.config/opencode"
+    assert u3[5] == "--no-git-ignore"
+    u4 = _strip_global_flags(calls[5])
+    assert u4[3] == str(OPENCODE / "config" / "skills")
+    assert u4[4] == "/sandbox/.config/opencode"
+    assert u4[5] == "--no-git-ignore"
+    for c in calls[2:6]:
+        pass
 
 
 def test_create_sandbox_fails_on_binary_path_mismatch(
@@ -587,9 +608,12 @@ def test_create_sandbox_names_the_kubernetes_gateway_on_every_call(
         ["sandbox", "get"],
         ["sandbox", "create"],
         ["sandbox", "upload"],
+        ["sandbox", "upload"],
+        ["sandbox", "upload"],
+        ["sandbox", "upload"],
         ["sandbox", "exec"],
     ]
-    assert _gateway_flags(calls) == [GATEWAY_PREFIX] * 4
+    assert _gateway_flags(calls) == [GATEWAY_PREFIX] * 7
     # The printed follow-ups must reach the same gateway as the create did.
     follow_ups = [
         line
@@ -616,7 +640,7 @@ def test_create_sandbox_gateway_endpoint_flag_overrides_every_call(
 
     assert _gateway_flags(calls) == [
         [GATEWAY_NAME_FLAG, GATEWAY_NAME, GATEWAY_FLAG, flag_endpoint]
-    ] * 4
+    ] * 7
     recorded = " ".join(arg for call in calls for arg in call)
     assert "env-should-lose.example" not in recorded, "flag must win over the env default"
 
@@ -630,7 +654,7 @@ def test_create_sandbox_gateway_endpoint_env_override(
 
     assert _gateway_flags(calls) == [
         [GATEWAY_NAME_FLAG, GATEWAY_NAME, GATEWAY_FLAG, env_endpoint]
-    ] * 4
+    ] * 7
 
 
 def test_create_sandbox_help_documents_gateway_endpoint(
@@ -773,6 +797,10 @@ def test_create_sandbox_help_documents_config_flag(tmp_path: Path, clean_env: di
     assert proc.returncode == 0
     assert calls == []
     assert "--config" in proc.stderr
+    assert "--config-only" in proc.stderr
+    assert "--cpu" in proc.stderr
+    assert "--memory" in proc.stderr
+    assert "2Gi" in proc.stderr
 
 CONFIG_DIR = OPENCODE / "config"
 HOST_OPENCODE = ROOT / ".config" / "opencode"
@@ -919,3 +947,57 @@ def test_sandbox_worker_and_zweistein_git_permissions_last_match_wins():
             # original must be ask
             assert _decide(perms,"shell","git branch -D topic")=="ask"
 
+
+def test_create_sandbox_config_only_skips_config_dir_precondition_and_uploads(tmp_path: Path, clean_env: dict[str, str]) -> None:
+    lone = tmp_path / "lone2"
+    lone.mkdir()
+    for name in ("sandbox-policy.yaml", "opencode.json"):
+        (lone / name).write_text((OPENCODE / name).read_text())
+    copied = lone / "create-sandbox.sh"
+    copied.write_text(WRAPPER.read_text())
+    copied.chmod(0o755)
+    # without --config-only should fail (missing config/)
+    proc, calls = _run(copied, tmp_path, clean_env)
+    assert proc.returncode == 1
+    assert calls == []
+    assert "config" in proc.stderr.lower()
+    # with --config-only should succeed with 4 calls
+    proc, calls = _run(copied, tmp_path, clean_env, args=["--config-only"])
+    assert proc.returncode == 0, proc.stderr
+    assert len(calls) == 4
+    assert _strip_global_flags(calls[2])[:2] == ["sandbox", "upload"]
+    # custom config + config-only
+    (tmp_path / "openshell-argv.log").unlink(missing_ok=True)
+    (tmp_path / "openshell-argv.log").touch()
+    custom = tmp_path / "custom2.json"
+    custom.write_text("{}")
+    proc, calls = _run(copied, tmp_path, clean_env, args=["--config", str(custom), "--config-only"])
+    assert proc.returncode == 0, proc.stderr
+    assert len(calls) == 4
+    assert _strip_global_flags(calls[2])[3] == str(custom)
+
+def test_create_sandbox_honours_cpu_and_memory_flags(tmp_path: Path, clean_env: dict[str, str]) -> None:
+    proc, calls = _run(WRAPPER, tmp_path, clean_env, args=["--cpu", "2", "--memory", "3Gi"])
+    assert proc.returncode == 0, proc.stderr
+    create = _call_starting(calls, "sandbox", "create")
+    assert create[create.index("--cpu")+1] == "2"
+    assert create[create.index("--memory")+1] == "3Gi"
+
+def test_create_sandbox_rejects_invalid_cpu_and_memory_before_openshell(tmp_path: Path, clean_env: dict[str, str]) -> None:
+    for args in [["--cpu"], ["--cpu", "--memory"], ["--memory"], ["--memory", "-1Gi"], ["--cpu", ""], ["--memory", ""]]:
+        proc, calls = _run(WRAPPER, tmp_path, clean_env, args=args)
+        assert proc.returncode == 2, f"args {args} should fail with 2"
+        assert "usage:" in proc.stderr
+        assert calls == []
+
+def test_create_sandbox_requires_config_dir_unless_config_only(tmp_path: Path, clean_env: dict[str, str]) -> None:
+    lone = tmp_path / "lone3"
+    lone.mkdir()
+    for name in ("sandbox-policy.yaml", "opencode.json"):
+        (lone / name).write_text((OPENCODE / name).read_text())
+    copied = lone / "create-sandbox.sh"
+    copied.write_text(WRAPPER.read_text())
+    copied.chmod(0o755)
+    proc, calls = _run(copied, tmp_path, clean_env)
+    assert proc.returncode == 1
+    assert calls == []
