@@ -58,14 +58,13 @@ if [[ "$SANDBOX_DIR" == *$'\n'* || "$SANDBOX_DIR" == *$'\r'* || "$SANDBOX_DIR" =
     fail "invalid sandbox directory: must not contain control characters"
 fi
 # control chars check (generic)
-if LC_ALL=C grep -q $'[\x00-\x1f\x7f]' <<< "$SANDBOX_DIR" 2>/dev/null; then
-    fail "invalid sandbox directory: must not contain control characters"
-fi
+if [[ -n "$(LC_ALL=C printf '%s' "$SANDBOX_DIR" | tr -d '[:print:]')" ]]; then fail "invalid sandbox directory: must not contain control characters"; fi
 # GATEWAY_NAME / ENDPOINT
 for _v in "$GATEWAY_NAME" "$GATEWAY_ENDPOINT"; do
     if [[ -z "$_v" ]]; then fail "gateway name/endpoint must be non-empty"; fi
     if [[ "$_v" == -* ]]; then fail "gateway name/endpoint must not start with -"; fi
-    if [[ "$_v" == *"'"* || "$_v" == *'"'* || "$_v" == *$'\n'* ]]; then fail "gateway name/endpoint must not contain quotes or newlines"; fi
+    if [[ "$_v" == *"'"* || "$_v" == *'"'* || "$_v" == *\\* || "$_v" == *$'\n'* ]]; then fail "gateway name/endpoint must not contain quotes, backslashes or newlines"; fi
+    if [[ -n "$(LC_ALL=C printf '%s' "$_v" | tr -d '[:print:]')" ]]; then fail "gateway name/endpoint must not contain control characters"; fi
 done
 
 # layout generation function
@@ -86,20 +85,16 @@ layout {
     }
     tab name="⬡ ${SANDBOX_NAME}" focus=true {
         pane split_direction="horizontal" {
-            pane size="70%" name="OPENSHELL [${SANDBOX_NAME}] — opencode" {
-                command "${OPENSHELL_BIN}"
+            pane size="70%" name="OPENSHELL [${SANDBOX_NAME}] — opencode" command="${OPENSHELL_BIN}" {
                 args "-g" "${GATEWAY_NAME}" "--gateway-endpoint" "${GATEWAY_ENDPOINT}" "sandbox" "exec" "-n" "${SANDBOX_NAME}" "--" "sh" "-c" "cd \"\$1\" && exec opencode" "_" "${SANDBOX_DIR}"
             }
-            pane size="30%" name="OPENSHELL [${SANDBOX_NAME}] — shell" {
-                command "${OPENSHELL_BIN}"
-                args "-g" "${GATEWAY_NAME}" "--gateway-endpoint" "${GATEWAY_ENDPOINT}" "sandbox" "exec" "-n" "${SANDBOX_NAME}" "--" "sh" "-c" "cd \"\$1\" && export PS1=\"[openshell:\$2] \\w \\\$ \" && exec bash --norc" "_" "${SANDBOX_DIR}" "${SANDBOX_NAME}"
+            pane size="30%" name="OPENSHELL [${SANDBOX_NAME}] — shell" command="${OPENSHELL_BIN}" {
+                args "-g" "${GATEWAY_NAME}" "--gateway-endpoint" "${GATEWAY_ENDPOINT}" "sandbox" "exec" "-n" "${SANDBOX_NAME}" "--" "sh" "-c" "cd \"\$1\" && export PS1=\"[openshell:\$2] \\\\w \\\\$ \" && exec bash --norc" "_" "${SANDBOX_DIR}" "${SANDBOX_NAME}"
             }
         }
     }
     tab name="HOST" {
-        pane name="HOST — shell" {
-            command "/bin/zsh"
-        }
+        pane name="HOST — shell"
     }
 }
 KDL_EOF
@@ -142,5 +137,5 @@ else
     LAYOUT_FILE=$(mktemp "${TMPDIR:-/tmp}/zos-layout.XXXXXX.kdl")
     trap 'rm -f "$LAYOUT_FILE"' EXIT
     gen_layout > "$LAYOUT_FILE"
-    exec "$ZELLIJ_BIN" --new-session-with-layout "$LAYOUT_FILE" --session "$SESSION_NAME"
+    "$ZELLIJ_BIN" --new-session-with-layout "$LAYOUT_FILE" --session "$SESSION_NAME"
 fi
