@@ -815,21 +815,11 @@ def test_sandbox_code_quality_skill_matches_host_bytes():
 
 def test_sandbox_config_has_no_host_leakage():
     import re
-    forbidden_all=["/Users/","sandbox-git","~/.dotfiles",".dotfiles","sandbox-glab","devcluster-kubectl","limactl","gh pr","glab ","Atlassian","context7","notebooklm"]
-    forbidden_agents=["sandbox-git",".dotfiles"]
-    # AGENTS.md may explain no host $HOME without leaking tokens
-    allowed_in_agents = {"/Users/","sandbox-glab","devcluster-kubectl","limactl","gh pr","glab ","Atlassian","context7","notebooklm"}
+    forbidden_all=["/Users/","sandbox-git","~/.dotfiles",".dotfiles","sandbox-glab","devcluster-kubectl","limactl","gh pr","glab ","Atlassian","context7","notebooklm","~/.config/k8s/"]
     for f in [CONFIG_DIR/"AGENTS.md"]+list((CONFIG_DIR/"agents").glob("*.md"))+list((CONFIG_DIR/"skills").rglob("*.md")):
         t=f.read_text()
         for tok in forbidden_all:
-            if f == CONFIG_DIR/"AGENTS.md" and tok in allowed_in_agents:
-                continue
-            # AGENTS.md is allowed to say "no host $HOME" but not "/Users/"
             assert tok not in t, f"{tok} in {f}"
-        # extra: agents must not mention sandbox-git or .dotfiles at all
-        if f.parent.name == "agents":
-            for tok in forbidden_agents:
-                assert tok not in t, f"{tok} in {f}"
     ag= (CONFIG_DIR/"AGENTS.md").read_text()
     for need in ["/sandbox","hard_requirement","deny-by-default","/sandbox/.local/state/opencode/plans/"]:
         assert need in ag
