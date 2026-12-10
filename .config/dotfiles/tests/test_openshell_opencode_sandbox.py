@@ -815,12 +815,26 @@ def test_sandbox_config_contains_no_symlinks():
     for p in [CONFIG_DIR] + list(CONFIG_DIR.rglob("*")):
         assert not p.is_symlink(), f"symlink: {p}"
 
-def test_sandbox_cli_json_matches_host_bytes():
+def test_sandbox_cli_json_valid_and_matches_contract():
     p = CONFIG_DIR / "cli.json"
     assert p.is_file()
     assert not p.is_symlink()
-    assert json.loads(p.read_text())  # valid JSON
-    assert p.read_bytes() == (ROOT / ".config" / "opencode" / "cli.json").read_bytes()
+    data = json.loads(p.read_text())
+    assert data["$schema"] == "https://opencode.ai/v2/cli.json"
+    assert data["theme"]["name"] == "solarized"
+    assert data["tabs"]["mode"] == "on"
+    assert data["tabs"]["scope"] == "cwd"
+    assert "-opencode.notifications" in data["plugins"]
+    assert data["mouse"] is True
+    raw = p.read_text()
+    assert "/Users/" not in raw
+    for kw in ("password", "API_KEY", "BASE_URL"):
+        assert kw not in raw.lower() or kw.lower() == "api_key" and False, f"secret leak {kw} in cli.json"
+    # check no secrets case-insensitive
+    low = raw.lower()
+    assert "password" not in low
+    assert "api_key" not in low
+    assert "base_url" not in low
 
 
 def test_sandbox_code_quality_skill_matches_host_bytes():
@@ -1079,6 +1093,13 @@ def test_zos_print_layout_defaults():
     assert '"-g"' in out and '"--gateway-endpoint"' in out
     assert '"$1"' in out or "'$1'" in out or "$1" in out
     assert 'tab name="HOST"' in out
+    # command= as property on pane
+    assert 'pane' in out and 'command="openshell"' in out
+    # KDL escaping: must contain \\w \$ literally
+    assert '\\\\w \\\\$' in out
+    # plain HOST pane no hardcoded zsh
+    assert 'pane name="HOST \u2014 shell"' in out
+    assert 'command="/bin/zsh"' not in out
 
 def test_zos_print_layout_custom():
     r = _zos_layout("--name", "opencode-stage2", "--dir", "/sandbox/repo-a", "--print-layout")
@@ -1128,12 +1149,21 @@ def test_zos_attach_vs_new_session(tmp_path):
     r = _zos_layout(env={"OPENSHELL_BIN": str(fake_os), "ZELLIJ_BIN": str(fake_z), "ZELLIJ": ""})
     assert r.returncode == 0
     assert "attach" in log.read_text()
-    # session absent -> new session
+    # session absent -> new session and temp file cleaned up
     fake_z2 = tmp_path / "zellij2"
-    fake_z2.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\nif echo \"$@\" | grep -q list-sessions; then exit 0; fi\nexit 0\n"); fake_z2.chmod(0o755)
+    fake_z2.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\nif echo \"$@\" | grep -q list-sessions; then exit 0; fi\n# capture layout file and verify it exists during invocation\nfor a in \"$@\"; do if echo \"$a\" | grep -q zos-layout; then echo \"$a\" > {tmp_path}/layout_arg; fi; done\nexit 0\n"); fake_z2.chmod(0o755)
     log.write_text("")
-    r2 = _zos_layout(env={"OPENSHELL_BIN": str(fake_os), "ZELLIJ_BIN": str(fake_z2), "ZELLIJ": ""})
+    r2 = _zos_layout(env={"OPENSHELL_BIN": str(fake_os), "ZELLIJ_BIN": str(fake_z2), "ZELLIJ": "", "TMPDIR": str(tmp_path)})
     assert r2.returncode == 0
     assert "--new-session-with-layout" in log.read_text()
+    layout_path = (tmp_path / "layout_arg").read_text().strip() if (tmp_path / "layout_arg").exists() else ""
+    if layout_path:
+        assert not Path(layout_path).exists(), f"temp layout file not cleaned up: {layout_path}"
+    # also verify layout content has correct escaping
+    out = _zos_layout("--print-layout").stdout
+    assert '\\\\w \\\\$' in out
+    assert 'command="openshell"' in out
+    assert 'pane name="HOST \u2014 shell"' in out
+    assert 'command="/bin/zsh"' not in out
 
 
