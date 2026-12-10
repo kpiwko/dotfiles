@@ -1001,3 +1001,26 @@ def test_create_sandbox_requires_config_dir_unless_config_only(tmp_path: Path, c
     proc, calls = _run(copied, tmp_path, clean_env)
     assert proc.returncode == 1
     assert calls == []
+
+def test_readme_documents_stage2_parity_and_boundaries():
+    readme = _stage_readme()
+    posture = _section(readme, "Posture")
+    assert "/v1beta/models/" in posture
+    assert "agentgateway.ai-dev.svc.cluster.local:4000" in posture
+    create = _section(readme, "Create")
+    for tok in ("--config-only","--cpu","--memory","2Gi","AGENTGATEWAY_GEMINI_BASE_URL","AGENTS.md","agents/","skills/code-quality"):
+        assert tok in create, f"missing {tok} in Create"
+    assert "offline" in readme.lower() and "sandbox-git" in readme
+    assert "symlink" in readme.lower()
+    repo = _section(readme, "Future repository stage contract (worktree compatibility)")
+    assert "git bundle" in repo
+    assert "sandbox-git publish" in repo
+    mcp = _section(readme, "Future MCP stage contract")
+    assert "4000" in mcp
+    assert "mcp" in mcp.lower()
+    assert ".config/dotfiles/tests/test_openshell_opencode_sandbox.py" in readme
+    verified = _section(readme, "Verified and unverified")
+    assert "agentgateway-gemini/architect" in verified
+    assert "orchestrator" in verified
+    assert "sandbox stop" in verified
+    assert "unverified" in verified.lower()
