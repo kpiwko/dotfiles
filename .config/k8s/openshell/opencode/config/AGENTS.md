@@ -1,13 +1,32 @@
-# Sandbox OpenCode
+# Sandbox OpenCode — AGENTS.md
 
-Environment identity: HOME=/sandbox inside Linux OpenShell pod. Landlock hard_requirement with writable paths /sandbox and /tmp only. Network deny-by-default egress: only agentgateway and otel-collector via REST.
+## Environment
 
-Absences: no host $HOME, no ~/.dotfiles, no forge credentials, no cluster access, no external internet, no MCP in Stage 2.
+- Workspace is `/sandbox` (Linux OpenShell pod). Landlock `hard_requirement` — writable paths `/sandbox` and `/tmp` only.
+- Network is deny-by-default: only AgentGateway (`agentgateway.ai-dev.svc.cluster.local:4000`) and OTel collector via REST. No external internet.
 
-Local offline git discipline: plain offline local `git` inside /sandbox (status/diff/log/add/commit/branch/switch) allowed; destructive operations require ask; network git (push/fetch/pull/clone/ls-remote) denied.
+Absences: no host `$HOME`, no host dotfiles dir, no forge credentials, no cluster access, no MCP in Stage 2.
 
-Plan path: /sandbox/.local/state/opencode/plans/YYYY-MM-DD-<name>.md (also .local/state/opencode/plans/**).
+## Offline Git
 
-Agents: orchestrator (primary, agentgateway-gemini/architect), worker (agentgateway/worker), reviewer (agentgateway/reviewer), planner (agentgateway-gemini/architect), architect (agentgateway-gemini/architect), zweistein (agentgateway-gemini/omnipower). Skill: code-quality (offline copy).
+Plain offline `git` inside `/sandbox` only (`status`/`diff`/`log`/`add`/`commit`/`branch`/`switch`). Destructive operations require approval; network git (`push`/`fetch`/`pull`/`clone`/`ls-remote`) is denied. Host handles bundle sync and publication.
 
-Verification and secret honesty: run pytest, never leak credentials, report failures honestly.
+## Plans and Specs
+
+Write plans under `/sandbox/.local/state/opencode/plans/YYYY-MM-DD-<name>.md` (also `.local/state/opencode/plans/**`). Do not create `docs/plans/` in the working tree.
+
+## Agents and Skills
+
+Available agents: orchestrator (triage, delegation to @worker/@planner/@reviewer/@architect/@zweistein), worker, reviewer, planner, architect, zweistein. Skill: `code-quality` (offline copy under `config/skills/code-quality/`).
+
+## Documentation Map
+
+Read the narrowest document before changing an area. Keep stage docs current; prefer `~/.config/k8s/openshell/opencode/README.md` and `sandbox-policy.yaml`.
+
+## Secret Hygiene
+
+Never log or commit secrets. `AGENTGATEWAY_API_KEY` is passed by reference (`--env-from`), never by value. Zero host/forge/MCP access from the sandbox.
+
+## Verification
+
+Run `pytest` before claiming success. Report failures honestly.
