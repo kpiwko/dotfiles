@@ -814,12 +814,11 @@ def test_sandbox_code_quality_skill_matches_host_bytes():
     assert {p.name for p in (CONFIG_DIR / "skills").iterdir()} == {"code-quality"}
 
 def test_sandbox_config_has_no_host_leakage():
-    import re
-    forbidden_all=["/Users/","sandbox-git","~/.dotfiles",".dotfiles","sandbox-glab","devcluster-kubectl","limactl","gh pr","glab ","Atlassian","context7","notebooklm","~/.config/k8s/"]
+    forbidden_all=["/users/","sandbox-git","sandbox-glab","sandbox-find","dotfiles","$home","devel/","devcluster-kubectl","limactl","gh pr","glab","jira","atlassian","context7","notebooklm","publish-change","init-change","superpowers","implement-local","implement-maas","start-worktree","start-branch","worktree_create","brainstorming","writing-plans","systematic-debugging","issue-pickup","mr-create","pipeline-investigate","vuln-pickup","verify-fix","~/.config/k8s/","~/.local/state/","plain offline git in /sandbox"]
     for f in [CONFIG_DIR/"AGENTS.md"]+list((CONFIG_DIR/"agents").glob("*.md"))+list((CONFIG_DIR/"skills").rglob("*.md")):
-        t=f.read_text()
+        txt=f.read_text().lower()
         for tok in forbidden_all:
-            assert tok not in t, f"{tok} in {f}"
+            assert tok.lower() not in txt, f"{tok} in {f}"
     ag= (CONFIG_DIR/"AGENTS.md").read_text()
     for need in ["/sandbox","hard_requirement","deny-by-default","/sandbox/.local/state/opencode/plans/"]:
         assert need in ag
@@ -911,7 +910,7 @@ def test_sandbox_worker_and_zweistein_git_permissions_last_match_wins():
         for cmd in ["git status","git diff","git log -n 5","git show HEAD","git rev-parse --show-toplevel","git add file.py","git commit -m msg","git branch feat/x","git switch -c feat/x","git checkout feat/x"]:
             assert _decide(perms,"shell",cmd)=="allow", f"{agent_name} {cmd}"
         # destructive -> ask
-        for cmd in ["git reset --hard HEAD~1","git clean -fd","git restore .","git branch -d topic","git branch -D topic","git branch -f a","git branch -M a b","git checkout -f main","git checkout -- file.py","git switch -f main","git switch --discard-changes main","git commit --amend","git commit -a --amend","git commit -m \"x\" --amend","git branch feat1 -f","git branch --delete x","git branch --force x","git branch --move a b","git branch -m a b","git checkout feat/x -- file","git checkout main -f","git switch -f main","git switch main --discard-changes"]:
+        for cmd in ["git reset --hard HEAD~1","git clean -fd","git restore .","git branch -d topic","git branch -D topic","git branch -f a","git branch -M a b","git checkout -f main","git checkout -- file.py","git switch -f main","git switch --discard-changes main","git commit --amend","git commit -a --amend","git commit -m \"x\" --amend","git branch feat1 -f","git branch --delete x","git branch --force x","git branch --move a b","git branch -m a b","git checkout feat/x -- file","git checkout main -f","git switch -f main","git switch main --discard-changes","git switch -C main","git checkout -B main","git branch -vd x","git branch -vD x"]:
             assert _decide(perms,"shell",cmd)=="ask", f"{agent_name} {cmd} got {_decide(perms,'shell',cmd)}"
         # network -> deny
         for cmd in ["git push","git push origin main","git fetch origin","git pull","git clone https://example.com/repo.git","git ls-remote origin"]:
