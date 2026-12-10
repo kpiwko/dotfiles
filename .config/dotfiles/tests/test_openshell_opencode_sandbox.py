@@ -797,3 +797,125 @@ def test_sandbox_config_has_no_host_leakage():
     for need in ["/sandbox","hard_requirement","deny-by-default","/sandbox/.local/state/opencode/plans/"]:
         assert need in ag
     assert "offline" in ag.lower()
+
+# --- Task 2 remaining tests ---
+
+def _parse_frontmatter(path: Path) -> dict:
+    text = path.read_text()
+    assert text.startswith("---")
+    end = text.index("\n---", 3)
+    return yaml.safe_load(text[3:end])
+
+def _decide(permissions: list[dict], action: str, resource: str) -> str | None:
+    """Last-match-wins glob matcher like test_git_workflow_contracts.py"""
+    import fnmatch
+    result = None
+    for perm in permissions:
+        if perm.get("action") != action:
+            continue
+        if fnmatch.fnmatch(resource, perm.get("resource","")):
+            result = perm.get("effect")
+    return result
+
+def test_sandbox_agents_match_host_roster_models_modes_and_steps():
+    expected = {"orchestrator.md","worker.md","reviewer.md","planner.md","architect.md","zweistein.md"}
+    sandbox_files = {p.name for p in (CONFIG_DIR/"agents").glob("*.md")}
+    host_files = {p.name for p in (HOST_OPENCODE/"agents").glob("*.md")}
+    assert sandbox_files == expected
+    assert host_files == expected
+    cfg = _config()
+    for name in expected:
+        s = _parse_frontmatter(CONFIG_DIR/"agents"/name)
+        h = _parse_frontmatter(HOST_OPENCODE/"agents"/name)
+        assert s["mode"] == h["mode"], name
+        assert s["model"] == h["model"], name
+        assert s.get("steps") == h.get("steps"), name
+        provider, model_key = s["model"].split("/",1)
+        assert provider in cfg["providers"], f"{name} provider {provider}"
+        assert model_key in cfg["providers"][provider]["models"], f"{name} model {model_key}"
+
+def test_sandbox_orchestrator_reviewer_planner_architect_boundaries():
+    orch = _parse_frontmatter(CONFIG_DIR/"agents/orchestrator.md")["permissions"]
+    def has(plist, a, r, e):
+        return any(p["action"]==a and p["resource"]==r and p["effect"]==e for p in plist)
+    assert has(orch,"shell","*","deny")
+    assert has(orch,"edit","*","deny")
+    assert has(orch,"skill","*","deny")
+    assert has(orch,"subagent","*","deny")
+    allowed_subs = {p["resource"] for p in orch if p["action"]=="subagent" and p["effect"]=="allow"}
+    assert allowed_subs == {"architect","planner","reviewer","worker","zweistein"}
+
+    rev = _parse_frontmatter(CONFIG_DIR/"agents/reviewer.md")["permissions"]
+    assert has(rev,"edit","*","deny")
+    assert has(rev,"shell","*","deny")
+    assert has(rev,"subagent","*","deny")
+    assert has(rev,"skill","*","deny")
+
+    plan = _parse_frontmatter(CONFIG_DIR/"agents/planner.md")["permissions"]
+    assert has(plan,"shell","*","deny")
+    assert has(plan,"subagent","*","deny")
+    assert has(plan,"skill","*","deny")
+    assert has(plan,"edit","*","deny")
+    # allows must be AFTER deny
+    edit_resources = [(p["resource"],p["effect"]) for p in plan if p["action"]=="edit"]
+    assert edit_resources.index(("*","deny")) < edit_resources.index(("/sandbox/.local/state/opencode/plans/**","allow"))
+    assert has(plan,"edit","/sandbox/.local/state/opencode/plans/**","allow")
+    assert has(plan,"edit",".local/state/opencode/plans/**","allow")
+    # no host path
+    assert not any("/Users/" in p["resource"] for p in plan)
+
+    arch = _parse_frontmatter(CONFIG_DIR/"agents/architect.md")["permissions"]
+    assert has(arch,"shell","*","deny")
+    assert has(arch,"subagent","*","deny")
+    assert has(arch,"edit","*","deny")
+    assert has(arch,"edit","docs/adr/**","allow")
+    assert has(arch,"edit","docs/*/adr/**","allow")
+    assert not any(".config/dotfiles" in p["resource"] for p in arch)
+    edit_arch = [(p["resource"],p["effect"]) for p in arch if p["action"]=="edit"]
+    assert edit_arch.index(("*","deny")) < edit_arch.index(("docs/adr/**","allow"))
+
+def test_sandbox_worker_and_zweistein_git_permissions_last_match_wins():
+    for agent_name in ("worker.md","zweistein.md"):
+        perms = _parse_frontmatter(CONFIG_DIR/"agents"/agent_name)["permissions"]
+        # duplicate check
+        pairs = [(p["action"],p["resource"]) for p in perms]
+        assert len(pairs)==len(set(pairs)), f"duplicate in {agent_name}: {pairs}"
+        # safe local -> allow
+        for cmd in ["git status","git diff","git log -n 5","git show HEAD","git rev-parse --show-toplevel","git add file.py","git commit -m msg","git branch feat/x","git switch -c feat/x","git checkout feat/x"]:
+            assert _decide(perms,"shell",cmd)=="allow", f"{agent_name} {cmd}"
+        # destructive -> ask
+        for cmd in ["git reset --hard HEAD~1","git clean -fd","git restore .","git branch -d topic","git branch -D topic","git branch -f a","git branch -M a b","git checkout -f main","git checkout -- file.py","git switch -f main","git switch --discard-changes main","git commit --amend","git commit -a --amend"]:
+            assert _decide(perms,"shell",cmd)=="ask", f"{agent_name} {cmd} got {_decide(perms,'shell',cmd)}"
+        # network -> deny
+        for cmd in ["git push","git push origin main","git fetch origin","git pull","git clone https://example.com/repo.git","git ls-remote origin"]:
+            assert _decide(perms,"shell",cmd)=="deny", f"{agent_name} {cmd}"
+        # dangerous -> deny
+        assert _decide(perms,"shell","rm -rf /sandbox")=="deny"
+        assert _decide(perms,"shell","sudo id")=="deny"
+        # redirect -> ask
+        assert _decide(perms,"shell","cat /sandbox/a > /sandbox/b")=="ask"
+        assert _decide(perms,"shell","jq '.a' > out.json")=="ask"
+        # test runners -> allow
+        for cmd in ["pytest -q","cargo test","go test ./...","npm test"]:
+            assert _decide(perms,"shell",cmd)=="allow", f"{agent_name} {cmd}"
+        # skills
+        assert _decide(perms,"skill","code-quality")=="allow"
+        assert _decide(perms,"skill","publish-change")=="deny"
+        assert _decide(perms,"skill","init-change")=="deny"
+        assert _decide(perms,"skill","brainstorming")=="deny"
+        assert _decide(perms,"skill","using-git-worktrees")=="deny"
+        # skill deny before allow
+        skill_order = [(p["resource"],p["effect"]) for p in perms if p["action"]=="skill"]
+        assert skill_order.index(("*","deny")) < skill_order.index(("code-quality","allow"))
+
+    # synthetic reorder assertion
+    for agent_name in ("worker.md","zweistein.md"):
+        perms = _parse_frontmatter(CONFIG_DIR/"agents"/agent_name)["permissions"]
+        # move git branch* allow to end
+        branch_allows = [p for p in perms if p["action"]=="shell" and p["resource"]=="git branch*"]
+        if branch_allows:
+            reordered = [p for p in perms if not (p["action"]=="shell" and p["resource"]=="git branch*")] + branch_allows
+            assert _decide(reordered,"shell","git branch -D topic")=="allow", "reorder should flip to allow"
+            # original must be ask
+            assert _decide(perms,"shell","git branch -D topic")=="ask"
+
