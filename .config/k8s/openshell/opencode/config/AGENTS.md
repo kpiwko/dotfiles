@@ -1,32 +1,43 @@
-# Sandbox OpenCode — AGENTS.md
+# Workspace Guide
 
-## Environment
+## Where You Are
 
-- Workspace is `/sandbox` (Linux OpenShell pod). Landlock `hard_requirement` — writable paths `/sandbox` and `/tmp` only.
-- Network is deny-by-default: only AgentGateway (`agentgateway.ai-dev.svc.cluster.local:4000`) and OTel collector via REST. No external internet.
+You run inside a Linux sandbox. Your workspace root is `/sandbox`.
+Only `/sandbox` and `/tmp` are writable. Everything else is read-only.
+Landlock enforces this as a hard_requirement.
 
-Absences: no host `$HOME`, no host dotfiles dir, no forge credentials, no cluster access, no MCP in Stage 2.
+## Network
 
-## Offline Git
+Outbound access is deny-by-default. Two destinations are allowed:
+- AgentGateway at `agentgateway.ai-dev.svc.cluster.local:4000` for model calls
+- The OTel collector for traces
 
-Plain offline `git` inside `/sandbox` only (`status`/`diff`/`log`/`add`/`commit`/`branch`/`switch`). Destructive operations require approval; network git (`push`/`fetch`/`pull`/`clone`/`ls-remote`) is denied. Host handles bundle sync and publication.
+Do not attempt to reach anything else. There is no general internet.
 
-## Plans and Specs
+## Version Control
 
-Write plans under `/sandbox/.local/state/opencode/plans/YYYY-MM-DD-<name>.md` (also `.local/state/opencode/plans/**`). Do not create `docs/plans/` in the working tree.
+Use offline plain `git` inside `/sandbox`:
+- Safe to run freely: `status`, `diff`, `log`, `show`, `rev-parse`, `ls-files`, `add`, `commit`, `switch`, `branch`
+- Ask before destructive local operations: `reset`, `clean`, `restore`, `rebase`, `merge`, branch delete or force moves
+- Network operations are denied: `push`, `fetch`, `pull`, `clone`, `ls-remote`, `submodule`
+- The host outside the sandbox handles bundle sync and publication
 
-## Agents and Skills
+## Plans
 
-Available agents: orchestrator (triage, delegation to @worker/@planner/@reviewer/@architect/@zweistein), worker, reviewer, planner, architect, zweistein. Skill: `code-quality` (offline copy under `config/skills/code-quality/`).
+Write longer plans under `/sandbox/.local/state/opencode/plans/YYYY-MM-DD-<name>.md`.
+Do not put plans in the working tree.
 
-## Documentation Map
+## People You Can Call
 
-Read the narrowest project README or ADR inside `/sandbox` before changing an area.
+Six agents are available: `orchestrator`, `worker`, `reviewer`, `planner`, `architect`, `zweistein`.
+They all run under the same offline and network limits.
 
-## Secret Hygiene
+## Skills
 
-Never log or commit secrets. `AGENTGATEWAY_API_KEY` is passed by reference (`--env-from`), never by value. Zero host/forge/MCP access from the sandbox.
+One offline skill is available: `code-quality`. It lives under `config/skills/code-quality/`.
+Use it when a quality check is asked for.
 
-## Verification
+## Secrets and Honesty
 
-Run `pytest` before claiming success. Report failures honestly.
+Do not log secrets or tokens. When you report test results, run the tests
+yourself and report what you saw. Do not claim success without evidence.
