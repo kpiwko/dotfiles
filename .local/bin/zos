@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SANDBOX_NAME="${OPENSHELL_SANDBOX_NAME:-opencode-dev}"
+SANDBOX_DIR="/sandbox"
+GATEWAY_NAME="${OPENSHELL_GATEWAY_NAME:-devcluster-k8s}"
+GATEWAY_ENDPOINT="${OPENSHELL_GATEWAY_ENDPOINT:-https://127.0.0.1:17910}"
+OPENSHELL_BIN="${OPENSHELL_BIN:-openshell}"
+ZELLIJ_BIN="${ZELLIJ_BIN:-zellij}"
+PRINT_LAYOUT=0
+
+usage() {
+    cat >&2 <<EOF
+usage: zos [SANDBOX_NAME] [SANDBOX_DIR]
+   or: zos [--name NAME] [--dir DIR] [--gateway-name NAME] [--gateway-endpoint URL] [--print-layout] [-h|--help]
+EOF
+}
+
+# parse options + positionals
+POSITIONAL=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --name) [[ $# -ge 2 ]] || { echo "zos: error: --name requires an argument" >&2; usage; exit 2; }; SANDBOX_NAME="$2"; shift 2 ;;
+        --dir) [[ $# -ge 2 ]] || { echo "zos: error: --dir requires an argument" >&2; usage; exit 2; }; SANDBOX_DIR="$2"; shift 2 ;;
+        --gateway-name) [[ $# -ge 2 ]] || { echo "zos: error: --gateway-name requires an argument" >&2; usage; exit 2; }; GATEWAY_NAME="$2"; shift 2 ;;
+        --gateway-endpoint) [[ $# -ge 2 ]] || { echo "zos: error: --gateway-endpoint requires an argument" >&2; usage; exit 2; }; GATEWAY_NAME_CHECK="$2"; if [[ "$GATEWAY_NAME_CHECK" == -* ]]; then echo "zos: error: --gateway-endpoint requires a non-dashed argument" >&2; usage; exit 2; fi; GATEWAY_ENDPOINT="$2"; shift 2 ;;
+        --print-layout) PRINT_LAYOUT=1; shift ;;
+        -h|--help) usage; exit 0 ;;
+        --) shift; while [[ $# -gt 0 ]]; do POSITIONAL+=("$1"); shift; done; break ;;
+        -*) echo "zos: error: unknown option: $1" >&2; usage; exit 2 ;;
+        *) POSITIONAL+=("$1"); shift ;;
+    esac
+done
+if [[ ${#POSITIONAL[@]} -ge 1 ]]; then SANDBOX_NAME="${POSITIONAL[0]}"; fi
+if [[ ${#POSITIONAL[@]} -ge 2 ]]; then SANDBOX_DIR="${POSITIONAL[1]}"; fi
+if [[ ${#POSITIONAL[@]} -gt 2 ]]; then echo "zos: error: too many positional arguments" >&2; usage; exit 2; fi
+
+# validation helpers
+fail() { echo "zos: error: $1" >&2; exit 1; }
+
+# SANDBOX_NAME
+if ! [[ "$SANDBOX_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    fail "invalid sandbox name: '$SANDBOX_NAME' (must match ^[A-Za-z0-9][A-Za-z0-9._-]*\$)"
+fi
+# SANDBOX_DIR
+if [[ "$SANDBOX_DIR" != "/sandbox" && "$SANDBOX_DIR" != /sandbox/* ]]; then
+    fail "invalid sandbox directory: must be /sandbox or /sandbox/<path>"
+fi
+if [[ "$SANDBOX_DIR" == *".."* ]]; then
+    # check path segments for ..
+    IFS='/' read -ra _parts <<< "$SANDBOX_DIR"
+    for _p in "${_parts[@]}"; do [[ "$_p" != ".." ]] || fail "invalid sandbox directory: must not contain .. segments"; done
+fi
+if [[ "$SANDBOX_DIR" == *"'"* || "$SANDBOX_DIR" == *'"'* || "$SANDBOX_DIR" == *\\* ]]; then
+    fail "invalid sandbox directory: must not contain quotes or backslashes"
+fi
+if [[ "$SANDBOX_DIR" == *$'\n'* || "$SANDBOX_DIR" == *$'\r'* || "$SANDBOX_DIR" == *$'\t'* ]]; then
+    fail "invalid sandbox directory: must not contain control characters"
+fi
+# control chars check (generic)
+if LC_ALL=C grep -q $'[\x00-\x1f\x7f]' <<< "$SANDBOX_DIR" 2>/dev/null; then
+    fail "invalid sandbox directory: must not contain control characters"
+fi
+# GATEWAY_NAME / ENDPOINT
+for _v in "$GATEWAY_NAME" "$GATEWAY_ENDPOINT"; do
+    if [[ -z "$_v" ]]; then fail "gateway name/endpoint must be non-empty"; fi
+    if [[ "$_v" == -* ]]; then fail "gateway name/endpoint must not start with -"; fi
+    if [[ "$_v" == *"'"* || "$_v" == *'"'* || "$_v" == *$'\n'* ]]; then fail "gateway name/endpoint must not contain quotes or newlines"; fi
+done
+
+# layout generation function
+gen_layout() {
+    local _shell_cmd="exec bash --norc"
+    # bash existence was verified at discovery; if project wants sh fallback, they can set env, but we default to bash
+    # check if bash not available in sandbox is out of scope for --print-layout; always emit bash
+    cat <<KDL_EOF
+layout {
+    default_tab_template {
+        pane size=1 borderless=true {
+            plugin location="zellij:tab-bar"
+        }
+        children
+        pane size=1 borderless=true {
+            plugin location="zellij:status-bar"
+        }
+    }
+    tab name="⬡ ${SANDBOX_NAME}" focus=true {
+        pane split_direction="horizontal" {
+            pane size="70%" name="OPENSHELL [${SANDBOX_NAME}] — opencode" {
+                command "${OPENSHELL_BIN}"
+                args "-g" "${GATEWAY_NAME}" "--gateway-endpoint" "${GATEWAY_ENDPOINT}" "sandbox" "exec" "-n" "${SANDBOX_NAME}" "--" "sh" "-c" "cd \"\$1\" && exec opencode" "_" "${SANDBOX_DIR}"
+            }
+            pane size="30%" name="OPENSHELL [${SANDBOX_NAME}] — shell" {
+                command "${OPENSHELL_BIN}"
+                args "-g" "${GATEWAY_NAME}" "--gateway-endpoint" "${GATEWAY_ENDPOINT}" "sandbox" "exec" "-n" "${SANDBOX_NAME}" "--" "sh" "-c" "cd \"\$1\" && export PS1=\"[openshell:\$2] \\w \\\$ \" && exec bash --norc" "_" "${SANDBOX_DIR}" "${SANDBOX_NAME}"
+            }
+        }
+    }
+    tab name="HOST" {
+        pane name="HOST — shell" {
+            command "/bin/zsh"
+        }
+    }
+}
+KDL_EOF
+}
+
+if [[ "$PRINT_LAYOUT" -eq 1 ]]; then
+    gen_layout
+    exit 0
+fi
+
+# nested guard
+if [[ -n "${ZELLIJ:-}" ]]; then
+    echo "zos: error: already inside a Zellij session (ZELLIJ is set); run zos outside an active Zellij session" >&2
+    exit 1
+fi
+
+# bin checks
+command -v "$OPENSHELL_BIN" >/dev/null 2>&1 || fail "openshell not found: $OPENSHELL_BIN (set OPENSHELL_BIN or install openshell)"
+command -v "$ZELLIJ_BIN" >/dev/null 2>&1 || fail "zellij not found: $ZELLIJ_BIN (set ZELLIJ_BIN or install zellij)"
+
+# sandbox existence
+if ! "$OPENSHELL_BIN" -g "$GATEWAY_NAME" --gateway-endpoint "$GATEWAY_ENDPOINT" sandbox get "$SANDBOX_NAME" >/dev/null 2>&1; then
+    echo "zos: error: sandbox '$SANDBOX_NAME' not found (create it with: create-sandbox.sh --name \"$SANDBOX_NAME\")" >&2
+    exit 1
+fi
+
+# session naming
+if [[ "$SANDBOX_DIR" == "/sandbox" ]]; then
+    SESSION_NAME="openshell-${SANDBOX_NAME}"
+else
+    _rel="${SANDBOX_DIR#/sandbox/}"
+    _slug=$(printf '%s' "$_rel" | tr '/.' '-' | tr -cs 'A-Za-z0-9_-' '-' | sed 's/^-//;s/-$//')
+    SESSION_NAME="openshell-${SANDBOX_NAME}-${_slug}"
+fi
+
+# attach or create
+if "$ZELLIJ_BIN" list-sessions --short --no-formatting 2>/dev/null | grep -qx -- "$SESSION_NAME"; then
+    exec "$ZELLIJ_BIN" attach "$SESSION_NAME"
+else
+    LAYOUT_FILE=$(mktemp "${TMPDIR:-/tmp}/zos-layout.XXXXXX.kdl")
+    trap 'rm -f "$LAYOUT_FILE"' EXIT
+    gen_layout > "$LAYOUT_FILE"
+    exec "$ZELLIJ_BIN" --new-session-with-layout "$LAYOUT_FILE" --session "$SESSION_NAME"
+fi

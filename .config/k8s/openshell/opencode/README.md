@@ -135,6 +135,20 @@ Every command there names the gateway for the same reason the wrapper does: an
 endpoint left implicit is resolved from the CLI's *current* registration, which on
 this machine is the host gateway, not the Kubernetes one.
 
+### Zellij launcher (`zos`)
+
+`~/.local/bin/zos` wraps the sandbox in a Zellij session with a top `zellij:tab-bar`:
+
+- `Option+1` — sandbox tab (`⬡ <name>`): top 70% `opencode`, bottom 30% in-sandbox shell (`[openshell:<name>]` PS1) via `sandbox exec`.
+- `Option+2` — `HOST` tab with a host `/bin/zsh` in the directory where `zos` was invoked.
+
+```text
+zos                                        # opencode-dev @ /sandbox
+zos opencode-stage2                        # named sandbox @ /sandbox
+zos opencode-stage2 /sandbox/my-repo       # named sandbox @ subdirectory (session: openshell-opencode-stage2-my-repo)
+zos --name opencode-stage2 --dir /sandbox/my-repo --print-layout  # print KDL without launching
+```
+
 The sandbox's HOME is `/sandbox`, so OpenCode state and session data are expected
 under `/sandbox/.local/share/opencode`. That XDG path is expected, not observed:
 treat it as unverified until a real run confirms it. Persistence of that state
