@@ -1,0 +1,2 @@
+# Sandbox
+HOME=/sandbox on Linux OpenShell pod. Landlock hard_requirement writable /sandbox /tmp deny-by-default egress. Offline local git only. No host HOME no ~/.dotfiles no forge credentials no cluster access no external internet no MCP in Stage 2. Plans at /sandbox/.local/state/opencode/plans/YYYY-MM-DD-<name>.md. Agents: orchestrator, worker, reviewer, planner, architect, zweistein. Skill: code-quality. Verify via tests, keep secrets honest.

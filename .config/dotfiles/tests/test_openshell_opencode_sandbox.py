@@ -773,3 +773,27 @@ def test_create_sandbox_help_documents_config_flag(tmp_path: Path, clean_env: di
     assert proc.returncode == 0
     assert calls == []
     assert "--config" in proc.stderr
+
+CONFIG_DIR = OPENCODE / "config"
+HOST_OPENCODE = ROOT / ".config" / "opencode"
+
+def test_sandbox_config_contains_no_symlinks():
+    assert CONFIG_DIR.is_dir()
+    for p in [CONFIG_DIR] + list(CONFIG_DIR.rglob("*")):
+        assert not p.is_symlink(), f"symlink: {p}"
+
+def test_sandbox_code_quality_skill_matches_host_bytes():
+    assert (CONFIG_DIR / "skills" / "code-quality" / "SKILL.md").read_bytes() == (HOST_OPENCODE / "skills" / "code-quality" / "SKILL.md").read_bytes()
+    assert {p.name for p in (CONFIG_DIR / "skills").iterdir()} == {"code-quality"}
+
+def test_sandbox_config_has_no_host_leakage():
+    import re
+    forbidden=["/Users/","sandbox-glab","devcluster-kubectl","limactl","gh pr","glab ","Atlassian_","context7_","publish-change","superpowers","implement-local","implement-maas","jira-view","jira-mr-link"]
+    for f in [CONFIG_DIR/"AGENTS.md"]+list((CONFIG_DIR/"agents").glob("*.md"))+list((CONFIG_DIR/"skills").rglob("*.md")):
+        t=f.read_text()
+        for tok in forbidden:
+            assert tok not in t, f"{tok} in {f}"
+    ag= (CONFIG_DIR/"AGENTS.md").read_text()
+    for need in ["/sandbox","hard_requirement","deny-by-default","/sandbox/.local/state/opencode/plans/"]:
+        assert need in ag
+    assert "offline" in ag.lower()
