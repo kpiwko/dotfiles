@@ -1166,4 +1166,29 @@ def test_zos_attach_vs_new_session(tmp_path):
     assert 'pane name="HOST \u2014 shell"' in out
     assert 'command="/bin/zsh"' not in out
 
+def test_zos_mktemp_portable_and_cleanup(tmp_path):
+    """Regression: layout path ends in .kdl without literal XXXXXX, twice in a row, cleaned up."""
+    fake_os = tmp_path / "openshell"
+    fake_os.write_text("#!/bin/sh\nexit 0\n"); fake_os.chmod(0o755)
+    captured = tmp_path / "captured"
+    fake_z = tmp_path / "zellij"
+    fake_z.write_text(
+        "#!/bin/sh\n"
+        "if echo \"$@\" | grep -q list-sessions; then exit 0; fi\n"
+        "for a in \"$@\"; do case \"$a\" in *.kdl) printf '%s\\n' \"$a\" >> \"" + str(captured) + "\" ;; esac; done\n"
+        "exit 0\n"
+    )
+    fake_z.chmod(0o755)
+    for _ in range(2):
+        r = _zos_layout(env={"OPENSHELL_BIN": str(fake_os), "ZELLIJ_BIN": str(fake_z), "ZELLIJ": "", "TMPDIR": str(tmp_path)})
+        assert r.returncode == 0, r.stderr
+    paths = [p for p in captured.read_text().splitlines() if p]
+    assert len(paths) == 2, paths
+    for p in paths:
+        assert p.endswith(".kdl"), p
+        assert "XXXXXX" not in p, f"literal XXXXXX in layout path: {p}"
+    for p in paths:
+        assert not Path(p).exists(), f"layout file not cleaned: {p}"
+        assert not Path(p).parent.exists(), f"layout dir not cleaned: {Path(p).parent}"
+
 

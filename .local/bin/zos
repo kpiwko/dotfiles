@@ -134,8 +134,10 @@ fi
 if "$ZELLIJ_BIN" list-sessions --short --no-formatting 2>/dev/null | grep -qx -- "$SESSION_NAME"; then
     exec "$ZELLIJ_BIN" attach "$SESSION_NAME"
 else
-    LAYOUT_FILE=$(mktemp "${TMPDIR:-/tmp}/zos-layout.XXXXXX.kdl")
-    trap 'rm -f "$LAYOUT_FILE"' EXIT
+    _tmp_base="${TMPDIR:-/tmp}"
+    LAYOUT_DIR=$(mktemp -d "${_tmp_base%/}/zos-layout.XXXXXX")
+    LAYOUT_FILE="$LAYOUT_DIR/layout.kdl"
+    trap 'rm -rf "$LAYOUT_DIR"' EXIT
     gen_layout > "$LAYOUT_FILE"
     "$ZELLIJ_BIN" --new-session-with-layout "$LAYOUT_FILE" --session "$SESSION_NAME"
 fi
