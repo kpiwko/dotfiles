@@ -15,8 +15,11 @@ and deleting it is the documented reset.
 | Path | Purpose |
 | --- | --- |
 | `sandbox-policy.yaml` | Deny-by-default egress policy, hard Landlock requirement — `sandbox-glab` and GitLab credentials likewise remain host-only per ADR `0003` (`~/.config/dotfiles/docs/adr/0003-read-only-gitlab-wrapper-and-agent-permission-boundary.md`) and are never added to `sandbox-policy.yaml` |
-| `opencode.json` | Minimal sandbox OpenCode config (one provider, one OTEL plugin; exposes `agentgateway/worker` "Worker (Muse)" with `reasoning_effort: low` alongside default `agentgateway/illusionist`) |
-| `create-sandbox.sh` | Precondition checks, create, config upload, binary-path verification |
+| `opencode.json` | Stage 2 sandbox OpenCode config — `agentgateway` (`worker`, `illusionist`, `reviewer`, `supercoder`) + `agentgateway-gemini` (`omnipower`, `architect`, `spade`), OTEL `tracePropagationProviders: ["agentgateway", "agentgateway-gemini"]`, `default_agent: orchestrator`, `model: agentgateway-gemini/architect` |
+| `create-sandbox.sh` | Precondition checks, create (`--cpu 1 --memory 2Gi --config --config-only`), 4-step config upload, binary-path verification |
+| `config/AGENTS.md` | Sandbox-native instructions (offline `git`, Landlock, deny-by-default) |
+| `config/agents/` | 6 sandbox-native agents (regular files, zero symlinks) |
+| `config/skills/code-quality/SKILL.md` | Regular-file copy of `code-quality` skill (not a symlink) |
 
 ## Posture
 
@@ -37,7 +40,7 @@ and deleting it is the documented reset.
 
 | Endpoint | Allowed requests |
 | --- | --- |
-| `agentgateway.ai-dev.svc.cluster.local:4000` | `POST /v1/chat/completions`, `POST /v1/responses`, `GET /v1/models` |
+| `agentgateway.ai-dev.svc.cluster.local:4000` | `POST /v1/chat/completions`, `POST /v1/responses`, `GET /v1/models`, `POST /v1beta/models/{omnipower,architect,spade}:{streamGenerateContent,generateContent}` (6 exact literal Gemini REST rules, zero wildcards) |
 | `otel-collector.ai-dev.svc.cluster.local:4318` | `POST /v1/traces` |
 
 Upstream model credentials stay in AgentGateway; the sandbox holds only the
@@ -92,23 +95,21 @@ The default name is `opencode-dev`; use `--name` for a second sandbox:
 3. **Creates** from a digest-pinned image:
 
    ```text
-   ghcr.io/anomalyco/opencode@sha256:be38ebc82f8f0858dc703e76e582c1d32bbdf8534ebfd7d3b4aef55585433965
+   ghcr.io/kpiwko/opencode-sandbox@sha256:98e59336738190566517870f425ec5c5be9ed8bf853cbe2482739a54bdb34de6
    ```
 
    Pinned by digest, never by tag: a retagged image could move the binary path
    the policy matches on, which would turn every request into a denial. Flags are
-   `--cpu 1 --memory 1Gi --detach --restart-policy never --policy
-   sandbox-policy.yaml`, with `HOME=/sandbox`, `AGENTGATEWAY_BASE_URL`, and
+   `--cpu 1 --memory 2Gi` (Guaranteed QoS; `2Gi` default leaves >3 GiB headroom on the 4 vCPU / 7.4 GiB devcluster node, `1Gi` risked OOMKill) `--detach --restart-policy never --policy
+   sandbox-policy.yaml`, with `HOME=/sandbox`, `AGENTGATEWAY_BASE_URL`, `AGENTGATEWAY_GEMINI_BASE_URL`, and
    `OPENCODE_OTLP_ENDPOINT` supplied as non-secret `--env` values, and the main
-   process `-- sleep infinity`.
+   process `-- sleep infinity`. Override with `--cpu QTY` / `--memory QTY`; use `--config PATH` and `--config-only` per below.
 4. **Passes the key by reference.** `--env-from AGENTGATEWAY_API_KEY` copies the
    variable from the operator's environment into the sandbox. The value never
    enters the script's argv, its output, or any file in this repository. Do not
    "helpfully" pass it with `--env`: that would expose the credential to process
    listings and logs.
-5. **Uploads `opencode.json`** to `/sandbox/.config/opencode/opencode.json` on
-   every run (with `--no-git-ignore`), so an edited config reaches the sandbox on
-   the next invocation instead of lingering as a stale copy.
+5. **Uploads config in order** (all with `--no-git-ignore` and `-g devcluster-k8s --gateway-endpoint`): `opencode.json` -> `/sandbox/.config/opencode/opencode.json`, then `config/AGENTS.md` -> `/sandbox/.config/opencode/AGENTS.md`, `config/agents/` -> `/sandbox/.config/opencode`, `config/skills/code-quality/` -> `/sandbox/.config/opencode`. `--config-only` skips the `config/` preconditions/uploads (single-file minimal mode). No symlinks in `config/` — OpenShell `0.1.8` preserves symlinks verbatim, which would create broken `/Users/kpiwko/...` links inside `/sandbox`.
 6. **Verifies the binary path.** It resolves `command -v opencode` inside the
    sandbox and fails unless it equals `/usr/local/bin/opencode`, naming the path
    it actually found. Without this check a path mismatch would present as every
@@ -118,15 +119,15 @@ The default name is `opencode-dev`; use `--name` for a second sandbox:
 ## Everyday use
 
 ```text
-openshell --gateway-endpoint "${OPENSHELL_GATEWAY_ENDPOINT:-https://127.0.0.1:17910}" sandbox exec -n opencode-dev -- opencode
-openshell --gateway-endpoint "${OPENSHELL_GATEWAY_ENDPOINT:-https://127.0.0.1:17910}" sandbox exec -n opencode-dev -- opencode run "reply with the word ready"
+openshell -g devcluster-k8s --gateway-endpoint "${OPENSHELL_GATEWAY_ENDPOINT:-https://127.0.0.1:17910}" sandbox exec -n opencode-dev -- opencode
+openshell -g devcluster-k8s --gateway-endpoint "${OPENSHELL_GATEWAY_ENDPOINT:-https://127.0.0.1:17910}" sandbox exec -n opencode-dev -- opencode run "reply with the word ready"
 
 # suspend; identity and workspace are kept
-openshell --gateway-endpoint "${OPENSHELL_GATEWAY_ENDPOINT:-https://127.0.0.1:17910}" sandbox stop opencode-dev
-openshell --gateway-endpoint "${OPENSHELL_GATEWAY_ENDPOINT:-https://127.0.0.1:17910}" sandbox start opencode-dev
+openshell -g devcluster-k8s --gateway-endpoint "${OPENSHELL_GATEWAY_ENDPOINT:-https://127.0.0.1:17910}" sandbox stop opencode-dev
+openshell -g devcluster-k8s --gateway-endpoint "${OPENSHELL_GATEWAY_ENDPOINT:-https://127.0.0.1:17910}" sandbox start opencode-dev
 
 # reset; the next create starts clean
-openshell --gateway-endpoint "${OPENSHELL_GATEWAY_ENDPOINT:-https://127.0.0.1:17910}" sandbox delete opencode-dev
+openshell -g devcluster-k8s --gateway-endpoint "${OPENSHELL_GATEWAY_ENDPOINT:-https://127.0.0.1:17910}" sandbox delete opencode-dev
 ```
 
 Every command there names the gateway for the same reason the wrapper does: an
@@ -144,7 +145,7 @@ Because the wrapper refuses an existing name, changing `opencode.json` means
 deleting the sandbox on that same gateway, then re-creating it:
 
 ```text
-openshell --gateway-endpoint "${OPENSHELL_GATEWAY_ENDPOINT:-https://127.0.0.1:17910}" sandbox delete opencode-dev
+openshell -g devcluster-k8s --gateway-endpoint "${OPENSHELL_GATEWAY_ENDPOINT:-https://127.0.0.1:17910}" sandbox delete opencode-dev
 ```
 
 The upload step in the fresh `create-sandbox.sh` run then ships the edited file.
@@ -156,7 +157,7 @@ The wrapper never reconfigures a sandbox it did not create in the same run.
 (version `2.1.0`), with `protocol: http/protobuf`,
 `endpoint: {env:OPENCODE_OTLP_ENDPOINT}`, headers
 `x-mlflow-experiment-id=23`, trace propagation for the `agentgateway` provider,
-and the cost metrics disabled. The variable carries the collector base URL
+and trace propagation for `agentgateway` + `agentgateway-gemini` (`tracePropagationProviders: ["agentgateway", "agentgateway-gemini"]`), cost metrics disabled. The variable carries the collector base URL
 (`http://otel-collector.ai-dev.svc.cluster.local:4318`). A live run confirmed the
 plugin appends `/v1/traces` itself: the trace for the prompt that was executed
 arrived in experiment 23, which is only possible if the collector accepted the
@@ -193,7 +194,7 @@ to it.
 Verified offline, with a stand-in CLI injected through `OPENSHELL_BIN`: the
 wrapper's ordering, refuse-on-missing-input behaviour, digest pin, `--env` and
 `--env-from` handling, config upload, and binary-path check
-(`tests/test_openshell_opencode_sandbox.py`).
+(`.config/dotfiles/tests/test_openshell_opencode_sandbox.py`).
 
 Verified in a live run on 2026-11-23 against the devcluster gateway (sandbox
 `opencode-dev`, image pinned in `create-sandbox.sh`):
@@ -226,6 +227,7 @@ Still unverified:
 - **Duplicate-name create behaviour.** The CLI's own response to an existing
   name has not been exercised; the wrapper's `sandbox get` pre-check is what
   refuses the case.
+- **Stage 2 live checks pending Task 5 on `--name opencode-stage2`.** `agentgateway-gemini/architect`, `orchestrator -> worker` delegation, and `sandbox stop`/`start` persistence remain unverified until observed.
 - **Trace linkage between OpenCode and AgentGateway spans.** One run still
   becomes two traces. The gateway is not the cause: a direct request carrying
   `traceparent: 00-<trace-id>-<span-id>-01` is stored under exactly that trace
@@ -301,7 +303,7 @@ This stage deliberately excludes, and its config contains none of:
 - repositories: no clone, no mount, no host `$HOME`;
 - GitHub or GitLab credentials, deploy keys, or SSH agent;
 - a real workspace — `/sandbox` is disposable and carries only OpenCode state;
-- MCP servers, agents, and commands (a later stage, after transport is proven);
+- MCP servers and commands (agents are now included in Stage 2; MCP remains a later stage);
 - Dex/OIDC and provider-profile credential hiding;
 - Caddy SSH / interactive `connect` transport.
 
@@ -318,7 +320,15 @@ writable `.git` common directory across the sandbox boundary. The future
 repo-in-sandbox stage will materialize a self-contained Git checkout (via
 `git bundle`/offline clone) into `/sandbox`, run offline local Git
 (`sandbox-git start-branch --no-fetch` / `sandbox-git start-worktree --no-fetch`) under deny-by-default egress, and transfer commits back
-into the matching host worktree for host-side `sandbox-git publish`.
+into the matching host worktree for host-side verification + `sandbox-git publish`. The sandbox uses plain offline `git` in `/sandbox` (no `sandbox-git` shipped into the sandbox); the host performs the `git bundle` verification.
+
+## Agents, skills, and offline Git
+
+Sandbox-native agents (`config/agents/*.md`) use plain offline `git` inside `/sandbox` — never `sandbox-git`. Host parity (mode/model/steps) and permission ordering are enforced by `pytest .config/dotfiles/tests/test_openshell_opencode_sandbox.py`. The `code-quality` skill is a regular-file copy under `config/skills/code-quality/SKILL.md` (not a symlink, because `sandbox upload` preserves symlinks verbatim). `@mohak34/opencode-notifier` and unbaked `superpowers` skills are omitted: the deny-by-default policy blocks `registry.npmjs.org` and offline `git` install.
+
+## Future MCP stage contract
+
+Stage 4 will expose AgentGateway-mediated MCP (in-cluster `notebooklm-mcp`, `workspace-mcp` + external `context7`/`Atlassian`) on a dedicated listener port separate from `:4000` — OpenShell `0.1.8` forbids `protocol: mcp` and `protocol: rest` on the same `host:port`.
 
 ## Workload image
 
