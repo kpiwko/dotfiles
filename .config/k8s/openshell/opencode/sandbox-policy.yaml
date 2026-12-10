@@ -52,6 +52,26 @@ network_policies:
           - allow:
               method: GET
               path: /v1/models
+          # Gemini native provider paths (OpenCode @opencode/ai/providers/google)
+          # Zero-wildcard literal rules per model.
+          - allow:
+               method: POST
+               path: /v1beta/models/omnipower:streamGenerateContent
+          - allow:
+               method: POST
+               path: /v1beta/models/omnipower:generateContent
+          - allow:
+               method: POST
+               path: /v1beta/models/architect:streamGenerateContent
+          - allow:
+               method: POST
+               path: /v1beta/models/architect:generateContent
+          - allow:
+               method: POST
+               path: /v1beta/models/spade:streamGenerateContent
+          - allow:
+               method: POST
+               path: /v1beta/models/spade:generateContent
     binaries:
       - path: /usr/local/bin/opencode
 

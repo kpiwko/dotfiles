@@ -1,5 +1,8 @@
 {
   "$schema": "https://opencode.ai/config.json",
+  "instructions": [
+    "{env:HOME}/.config/opencode/AGENTS.md"
+  ],
   "plugins": [
     {
       "package": "/usr/local/share/opencode/plugins/opencode-plugin-otel",
@@ -9,7 +12,8 @@
         "endpoint": "{env:OPENCODE_OTLP_ENDPOINT}",
         "otlpHeaders": "x-mlflow-experiment-id=23",
         "tracePropagationProviders": [
-          "agentgateway"
+          "agentgateway",
+          "agentgateway-gemini"
         ],
         "disabledMetrics": [
           "cost.usage",
@@ -18,6 +22,13 @@
       }
     }
   ],
+  "compaction": {
+    "auto": true,
+    "keep": {
+      "tokens": 8000
+    },
+    "buffer": 8000
+  },
   "providers": {
     "agentgateway": {
       "name": "AgentGateway",
@@ -27,37 +38,151 @@
         "apiKey": "{env:AGENTGATEWAY_API_KEY}"
       },
       "models": {
+        "worker": {
+          "modelID": "worker",
+          "name": "Worker (Muse)",
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "body": {
+            "reasoning_effort": "low"
+          },
+          "limit": {
+            "context": 350000,
+            "output": 32000
+          }
+        },
         "illusionist": {
           "modelID": "illusionist",
           "name": "Illusionist (DeepSeek V4.1 Flash)",
           "capabilities": {
             "tools": true,
-            "input": ["text"],
-            "output": ["text"]
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 350000,
+            "output": 32000
+          }
+        },
+        "reviewer": {
+          "modelID": "reviewer",
+          "name": "Reviewer (Claude Sonnet 5.5)",
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 250000,
+            "output": 16000
+          }
+        },
+        "supercoder": {
+          "modelID": "supercoder",
+          "name": "Supercoder (Claude Opus 5.5)",
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 350000,
+            "output": 64000
+          }
+        }
+      }
+    },
+    "agentgateway-gemini": {
+      "name": "AgentGateway Gemini",
+      "package": "@opencode/ai/providers/google",
+      "settings": {
+        "baseURL": "{env:AGENTGATEWAY_GEMINI_BASE_URL}",
+        "apiKey": "{env:AGENTGATEWAY_API_KEY}"
+      },
+      "headers": {
+        "Authorization": "Bearer {env:AGENTGATEWAY_API_KEY}"
+      },
+      "models": {
+        "omnipower": {
+          "modelID": "omnipower",
+          "name": "Omnipower (Gemini 4 Carbon)",
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
           },
           "limit": {
             "context": 350000,
             "output": 64000
           }
         },
-        "worker": {
-          "modelID": "worker",
-          "name": "Worker (Muse)",
-          "body": {
-            "reasoning_effort": "low"
-          },
+        "architect": {
+          "modelID": "architect",
+          "name": "Architect (Gemini 4 Neon)",
           "capabilities": {
             "tools": true,
-            "input": ["text", "image"],
-            "output": ["text"]
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
           },
           "limit": {
             "context": 350000,
+            "output": 32000
+          }
+        },
+        "spade": {
+          "modelID": "spade",
+          "name": "Spade (Gemini 4 Hydrogen)",
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 250000,
             "output": 32000
           }
         }
       }
     }
   },
-  "model": "agentgateway/illusionist"
+  "default_agent": "orchestrator",
+  "model": "agentgateway-gemini/architect"
 }

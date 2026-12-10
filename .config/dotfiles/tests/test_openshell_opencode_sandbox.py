@@ -27,8 +27,6 @@ def test_policy_denies_by_default_and_admits_only_two_endpoints() -> None:
         ("agentgateway.ai-dev.svc.cluster.local", 4000),
         ("otel-collector.ai-dev.svc.cluster.local", 4318),
     }
-    # No coarse access preset, no CIDR escape hatch, and no allow rule beyond
-    # the four method/path pairs the stage actually needs.
     rules = {
         (rule["allow"]["method"], rule["allow"]["path"])
         for endpoint in endpoints
@@ -39,11 +37,31 @@ def test_policy_denies_by_default_and_admits_only_two_endpoints() -> None:
         ("POST", "/v1/responses"),
         ("GET", "/v1/models"),
         ("POST", "/v1/traces"),
+        ("POST", "/v1beta/models/omnipower:streamGenerateContent"),
+        ("POST", "/v1beta/models/omnipower:generateContent"),
+        ("POST", "/v1beta/models/architect:streamGenerateContent"),
+        ("POST", "/v1beta/models/architect:generateContent"),
+        ("POST", "/v1beta/models/spade:streamGenerateContent"),
+        ("POST", "/v1beta/models/spade:generateContent"),
     }
     for endpoint in endpoints:
         assert "allowed_ips" not in endpoint
         assert "access" not in endpoint
+        assert "*" not in endpoint["host"]
+        for rule in endpoint["rules"]:
+            assert "*" not in rule["allow"]["path"]
     assert policy["filesystem_policy"]["include_workdir"] is True
+
+
+def test_policy_covers_every_configured_gemini_model() -> None:
+    policy = _policy()
+    agw = next(e for p in policy["network_policies"].values() for e in p["endpoints"] if e["host"] == "agentgateway.ai-dev.svc.cluster.local")
+    agw_rules = {(r["allow"]["method"], r["allow"]["path"]) for r in agw["rules"]}
+    for model_key, model_cfg in _config()["providers"]["agentgateway-gemini"]["models"].items():
+        mid = model_cfg["modelID"]
+        assert ("POST", f"/v1beta/models/{mid}:streamGenerateContent") in agw_rules, f"missing stream rule for {model_key}"
+        assert ("POST", f"/v1beta/models/{mid}:generateContent") in agw_rules, f"missing generate rule for {model_key}"
+
 
 
 def test_policy_enforces_and_scopes_to_opencode_binary() -> None:
@@ -62,14 +80,21 @@ def _config() -> dict:
     return json.loads((OPENCODE / "opencode.json").read_text())
 
 
-def test_default_model_is_illusionist() -> None:
-    assert _config()["model"] == "agentgateway/illusionist"
+def test_default_model_and_agent_match_host_parity() -> None:
+    assert _config()["model"] == "agentgateway-gemini/architect"
+    assert _config()["default_agent"] == "orchestrator"
 
 
 def test_provider_reads_endpoint_and_key_from_env() -> None:
-    settings = _config()["providers"]["agentgateway"]["settings"]
-    assert settings["baseURL"] == "{env:AGENTGATEWAY_BASE_URL}"
-    assert settings["apiKey"] == "{env:AGENTGATEWAY_API_KEY}"
+    agw = _config()["providers"]["agentgateway"]
+    assert agw["package"] == "@opencode/ai/providers/openai-compatible"
+    assert agw["settings"]["baseURL"] == "{env:AGENTGATEWAY_BASE_URL}"
+    assert agw["settings"]["apiKey"] == "{env:AGENTGATEWAY_API_KEY}"
+    gem = _config()["providers"]["agentgateway-gemini"]
+    assert gem["package"] == "@opencode/ai/providers/google"
+    assert gem["settings"]["baseURL"] == "{env:AGENTGATEWAY_GEMINI_BASE_URL}"
+    assert gem["settings"]["apiKey"] == "{env:AGENTGATEWAY_API_KEY}"
+    assert gem["headers"]["Authorization"] == "Bearer {env:AGENTGATEWAY_API_KEY}"
 
 
 def test_only_otel_plugin_configured_with_experiment_header() -> None:
@@ -82,35 +107,27 @@ def test_only_otel_plugin_configured_with_experiment_header() -> None:
     assert plugins[0]["options"]["otlpHeaders"] == "x-mlflow-experiment-id=23"
     assert plugins[0]["options"]["endpoint"] == "{env:OPENCODE_OTLP_ENDPOINT}"
     assert plugins[0]["options"]["protocol"] == "http/protobuf"
+    assert plugins[0]["options"]["tracePropagationProviders"] == ["agentgateway", "agentgateway-gemini"]
     assert plugins[0]["options"]["disabledMetrics"] == [
         "cost.usage",
         "session.cost.total",
     ]
 
 
-def test_exposed_models_are_illusionist_and_worker() -> None:
-    models = _config()["providers"]["agentgateway"]["models"]
-    assert set(models) == {"illusionist", "worker"}
-    illusionist = models["illusionist"]
-    assert illusionist["modelID"] == "illusionist"
-    assert illusionist["capabilities"]["tools"] is True
-    assert illusionist["capabilities"]["input"] == ["text"]
-    assert illusionist["capabilities"]["output"] == ["text"]
-    assert illusionist["limit"] == {"context": 350000, "output": 64000}
-    worker = models["worker"]
-    assert worker["modelID"] == "worker"
-    assert worker["name"] == "Worker (Muse)"
-    assert worker["body"] == {"reasoning_effort": "low"}
-    assert worker["capabilities"] == {"tools": True, "input": ["text", "image"], "output": ["text"]}
-    assert worker["limit"] == {"context": 350000, "output": 32000}
+def test_providers_models_and_compaction_match_host_parity() -> None:
+    host = json.loads((ROOT / ".config" / "opencode" / "opencode.jsonc").read_text())
+    cfg = _config()
+    assert cfg["providers"]["agentgateway"]["models"] == host["providers"]["agentgateway"]["models"]
+    assert cfg["providers"]["agentgateway-gemini"]["models"] == host["providers"]["agentgateway-gemini"]["models"]
+    assert cfg["compaction"] == host["compaction"]
 
 
 def test_no_mcp_or_extra_plugins() -> None:
     cfg = _config()
     assert "mcp" not in cfg
-    assert "instructions" not in cfg
     for key in ("agent", "agents", "command", "commands"):
         assert key not in cfg
+    assert cfg["instructions"] == ["{env:HOME}/.config/opencode/AGENTS.md"]
 
 
 # --- create-sandbox.sh ------------------------------------------------------
