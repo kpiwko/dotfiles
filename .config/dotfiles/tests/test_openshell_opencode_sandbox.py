@@ -373,6 +373,7 @@ def test_create_sandbox_uploads_config_after_create_every_run(
         ["sandbox", "upload"],
         ["sandbox", "upload"],
         ["sandbox", "upload"],
+        ["sandbox", "upload"],
         ["sandbox", "exec"],
     ]
     u1 = _strip_global_flags(calls[2])
@@ -381,18 +382,22 @@ def test_create_sandbox_uploads_config_after_create_every_run(
     assert u1[4] == "/sandbox/.config/opencode/opencode.json"
     assert u1[5] == "--no-git-ignore"
     u2 = _strip_global_flags(calls[3])
-    assert u2[3] == str(OPENCODE / "config" / "AGENTS.md")
-    assert u2[4] == "/sandbox/.config/opencode/AGENTS.md"
+    assert u2[3] == str(OPENCODE / "config" / "cli.json")
+    assert u2[4] == "/sandbox/.config/opencode/cli.json"
     assert u2[5] == "--no-git-ignore"
     u3 = _strip_global_flags(calls[4])
-    assert u3[3] == str(OPENCODE / "config" / "agents")
-    assert u3[4] == "/sandbox/.config/opencode"
+    assert u3[3] == str(OPENCODE / "config" / "AGENTS.md")
+    assert u3[4] == "/sandbox/.config/opencode/AGENTS.md"
     assert u3[5] == "--no-git-ignore"
     u4 = _strip_global_flags(calls[5])
-    assert u4[3] == str(OPENCODE / "config" / "skills")
+    assert u4[3] == str(OPENCODE / "config" / "agents")
     assert u4[4] == "/sandbox/.config/opencode"
     assert u4[5] == "--no-git-ignore"
-    assert len(calls) == 7
+    u5 = _strip_global_flags(calls[6])
+    assert u5[3] == str(OPENCODE / "config" / "skills")
+    assert u5[4] == "/sandbox/.config/opencode"
+    assert u5[5] == "--no-git-ignore"
+    assert len(calls) == 8
 
 
 def test_create_sandbox_fails_on_binary_path_mismatch(
@@ -610,9 +615,10 @@ def test_create_sandbox_names_the_kubernetes_gateway_on_every_call(
         ["sandbox", "upload"],
         ["sandbox", "upload"],
         ["sandbox", "upload"],
+        ["sandbox", "upload"],
         ["sandbox", "exec"],
     ]
-    assert _gateway_flags(calls) == [GATEWAY_PREFIX] * 7
+    assert _gateway_flags(calls) == [GATEWAY_PREFIX] * 8
     # The printed follow-ups must reach the same gateway as the create did.
     follow_ups = [
         line
@@ -639,7 +645,7 @@ def test_create_sandbox_gateway_endpoint_flag_overrides_every_call(
 
     assert _gateway_flags(calls) == [
         [GATEWAY_NAME_FLAG, GATEWAY_NAME, GATEWAY_FLAG, flag_endpoint]
-    ] * 7
+    ] * 8
     recorded = " ".join(arg for call in calls for arg in call)
     assert "env-should-lose.example" not in recorded, "flag must win over the env default"
 
@@ -653,7 +659,7 @@ def test_create_sandbox_gateway_endpoint_env_override(
 
     assert _gateway_flags(calls) == [
         [GATEWAY_NAME_FLAG, GATEWAY_NAME, GATEWAY_FLAG, env_endpoint]
-    ] * 7
+    ] * 8
 
 
 def test_create_sandbox_help_documents_gateway_endpoint(
@@ -808,6 +814,14 @@ def test_sandbox_config_contains_no_symlinks():
     assert CONFIG_DIR.is_dir()
     for p in [CONFIG_DIR] + list(CONFIG_DIR.rglob("*")):
         assert not p.is_symlink(), f"symlink: {p}"
+
+def test_sandbox_cli_json_matches_host_bytes():
+    p = CONFIG_DIR / "cli.json"
+    assert p.is_file()
+    assert not p.is_symlink()
+    assert json.loads(p.read_text())  # valid JSON
+    assert p.read_bytes() == (ROOT / ".config" / "opencode" / "cli.json").read_bytes()
+
 
 def test_sandbox_code_quality_skill_matches_host_bytes():
     assert (CONFIG_DIR / "skills" / "code-quality" / "SKILL.md").read_bytes() == (HOST_OPENCODE / "skills" / "code-quality" / "SKILL.md").read_bytes()
@@ -1009,7 +1023,7 @@ def test_readme_documents_stage2_parity_and_boundaries():
     assert "/v1beta/models/" in posture
     assert "agentgateway.ai-dev.svc.cluster.local:4000" in posture
     create = _section(readme, "Create")
-    for tok in ("--config-only","--cpu","--memory","2Gi","AGENTGATEWAY_GEMINI_BASE_URL","AGENTS.md","agents/","skills/code-quality"):
+    for tok in ("--config-only","--cpu","--memory","2Gi","AGENTGATEWAY_GEMINI_BASE_URL","cli.json","AGENTS.md","agents/","skills/code-quality"):
         assert tok in create, f"missing {tok} in Create"
     assert "offline" in readme.lower() and "sandbox-git" in readme
     assert "symlink" in readme.lower()
