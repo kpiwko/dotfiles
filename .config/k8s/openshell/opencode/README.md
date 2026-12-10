@@ -16,7 +16,8 @@ and deleting it is the documented reset.
 | --- | --- |
 | `sandbox-policy.yaml` | Deny-by-default egress policy, hard Landlock requirement — `sandbox-glab` and GitLab credentials likewise remain host-only per ADR `0003` (`~/.config/dotfiles/docs/adr/0003-read-only-gitlab-wrapper-and-agent-permission-boundary.md`) and are never added to `sandbox-policy.yaml` |
 | `opencode.json` | Stage 2 sandbox OpenCode config — `agentgateway` (`worker`, `illusionist`, `reviewer`, `supercoder`) + `agentgateway-gemini` (`omnipower`, `architect`, `spade`), OTEL `tracePropagationProviders: ["agentgateway", "agentgateway-gemini"]`, `default_agent: orchestrator`, `model: agentgateway-gemini/architect` |
-| `create-sandbox.sh` | Precondition checks, create (`--cpu 1 --memory 2Gi --config --config-only`), 4-step config upload, binary-path verification |
+| `create-sandbox.sh` | Precondition checks (including `$CONFIG_DIR/cli.json` when not `--config-only`), create (`--cpu 1 --memory 2Gi --config --config-only`), 5-step config upload, binary-path verification |
+| `config/cli.json` | Regular-file copy of host `~/.config/opencode/cli.json` — solarized theme, `tabs.scope: "cwd"`, mouse/scroll/diff settings, notifications disabled via `plugins: ["*", "-opencode.notifications"]`; never `service.json` (host-only credentials) |
 | `config/AGENTS.md` | Sandbox-native instructions (offline `git`, Landlock, deny-by-default) |
 | `config/agents/` | 6 sandbox-native agents (regular files, zero symlinks) |
 | `config/skills/code-quality/SKILL.md` | Regular-file copy of `code-quality` skill (not a symlink) |
@@ -109,7 +110,7 @@ The default name is `opencode-dev`; use `--name` for a second sandbox:
    enters the script's argv, its output, or any file in this repository. Do not
    "helpfully" pass it with `--env`: that would expose the credential to process
    listings and logs.
-5. **Uploads config in order** (all with `--no-git-ignore` and `-g devcluster-k8s --gateway-endpoint`): `opencode.json` -> `/sandbox/.config/opencode/opencode.json`, then `config/AGENTS.md` -> `/sandbox/.config/opencode/AGENTS.md`, `config/agents/` -> `/sandbox/.config/opencode`, `config/skills/code-quality/` -> `/sandbox/.config/opencode`. `--config-only` skips the `config/` preconditions/uploads (single-file minimal mode). No symlinks in `config/` — OpenShell `0.1.8` preserves symlinks verbatim, which would create broken `/Users/kpiwko/...` links inside `/sandbox`.
+5. **Uploads config in order** (all with `--no-git-ignore` and `-g devcluster-k8s --gateway-endpoint`): `opencode.json` -> `/sandbox/.config/opencode/opencode.json`, then `config/cli.json` -> `/sandbox/.config/opencode/cli.json`, `config/AGENTS.md` -> `/sandbox/.config/opencode/AGENTS.md`, `config/agents/` -> `/sandbox/.config/opencode`, `config/skills/code-quality/` -> `/sandbox/.config/opencode`. `--config-only` skips the `config/` preconditions/uploads (single-file minimal mode). No symlinks in `config/` — OpenShell `0.1.8` preserves symlinks verbatim, which would create broken `/Users/kpiwko/...` links inside `/sandbox`. `--config-only` skips the `config/` preconditions/uploads (single-file minimal mode). No symlinks in `config/` — OpenShell `0.1.8` preserves symlinks verbatim, which would create broken `/Users/kpiwko/...` links inside `/sandbox`.
 6. **Verifies the binary path.** It resolves `command -v opencode` inside the
    sandbox and fails unless it equals `/usr/local/bin/opencode`, naming the path
    it actually found. Without this check a path mismatch would present as every

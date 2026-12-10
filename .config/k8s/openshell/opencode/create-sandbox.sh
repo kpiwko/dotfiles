@@ -150,6 +150,7 @@ fi
 
 if [[ "$CONFIG_ONLY" -eq 0 ]]; then
     [[ -f "$CONFIG_DIR/AGENTS.md" ]] || die "config asset missing: $CONFIG_DIR/AGENTS.md"
+    [[ -f "$CONFIG_DIR/cli.json" ]] || die "config asset missing: $CONFIG_DIR/cli.json"
     [[ -d "$CONFIG_DIR/agents" ]] || die "config asset missing: $CONFIG_DIR/agents"
     [[ -d "$CONFIG_DIR/skills" ]] || die "config asset missing: $CONFIG_DIR/skills"
 fi
@@ -193,6 +194,8 @@ echo "create-sandbox: uploading $CONFIG"
 "$OPENSHELL_BIN" -g "$GATEWAY_NAME" --gateway-endpoint "$GATEWAY_ENDPOINT" sandbox upload "$NAME" "$CONFIG" "$REMOTE_CONFIG" --no-git-ignore
 
 if [[ "$CONFIG_ONLY" -eq 0 ]]; then
+    echo "create-sandbox: uploading $CONFIG_DIR/cli.json"
+    "$OPENSHELL_BIN" -g "$GATEWAY_NAME" --gateway-endpoint "$GATEWAY_ENDPOINT" sandbox upload "$NAME" "$CONFIG_DIR/cli.json" "$REMOTE_CONFIG_DIR/cli.json" --no-git-ignore
     echo "create-sandbox: uploading $CONFIG_DIR/AGENTS.md"
     "$OPENSHELL_BIN" -g "$GATEWAY_NAME" --gateway-endpoint "$GATEWAY_ENDPOINT" sandbox upload "$NAME" "$CONFIG_DIR/AGENTS.md" "$REMOTE_CONFIG_DIR/AGENTS.md" --no-git-ignore
     echo "create-sandbox: uploading $CONFIG_DIR/agents"
