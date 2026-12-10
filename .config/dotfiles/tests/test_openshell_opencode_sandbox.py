@@ -1049,3 +1049,91 @@ def test_sandbox_agent_bodies_are_substantive():
     assert "read-only" in (CONFIG_DIR/"agents/reviewer.md").read_text().lower() or "read only" in (CONFIG_DIR/"agents/reviewer.md").read_text().lower()
     assert "/sandbox/.local/state/opencode/plans/" in (CONFIG_DIR/"agents/planner.md").read_text()
 
+# --- zos Zellij launcher ----------------------------------------------------
+import os
+import stat
+
+ZOS = ROOT / ".local" / "bin" / "zos"
+
+def _zos_layout(*args, env=None):
+    e = os.environ.copy()
+    if env:
+        e.update(env)
+    return subprocess.run([str(ZOS), *args], capture_output=True, text=True, env=e)
+
+def test_zos_executable_and_syntax():
+    assert ZOS.exists()
+    assert ZOS.stat().st_mode & stat.S_IXUSR
+    r = subprocess.run(["bash", "-n", str(ZOS)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+def test_zos_print_layout_defaults():
+    r = _zos_layout("--print-layout")
+    assert r.returncode == 0, r.stderr
+    out = r.stdout
+    assert 'plugin location="zellij:tab-bar"' in out
+    assert 'plugin location="zellij:status-bar"' in out
+    assert 'tab name="⬡ opencode-dev"' in out
+    assert 'size="70%"' in out and 'size="30%"' in out
+    assert '[openshell:$2]' in out
+    assert '"-g"' in out and '"--gateway-endpoint"' in out
+    assert '"$1"' in out or "'$1'" in out or "$1" in out
+    assert 'tab name="HOST"' in out
+
+def test_zos_print_layout_custom():
+    r = _zos_layout("--name", "opencode-stage2", "--dir", "/sandbox/repo-a", "--print-layout")
+    assert r.returncode == 0, r.stderr
+    assert 'opencode-stage2' in r.stdout
+    assert '/sandbox/repo-a' in r.stdout
+
+def test_zos_rejects_invalid_names():
+    for bad in ["-bad", "has space", "a'b", 'a"b']:
+        r = _zos_layout(bad, "--print-layout")
+        assert r.returncode != 0, f"should reject {bad!r}"
+
+def test_zos_rejects_invalid_dirs():
+    for bad in ["/other", "/sandbox/../etc", "/sandbox/a'b"]:
+        r = _zos_layout("--dir", bad, "--print-layout")
+        assert r.returncode != 0, f"should reject {bad!r}"
+
+def test_zos_refuses_nested():
+    r = _zos_layout("--print-layout", env={"ZELLIJ": "1"})
+    # --print-layout should still succeed even nested
+    assert r.returncode == 0
+    # without --print-layout, nested should fail - need stubs
+    tmp = Path("/tmp/zos-nested-test")
+    tmp.mkdir(exist_ok=True)
+    fake_os = tmp / "openshell"; fake_os.write_text("#!/bin/sh\nexit 0\n"); fake_os.chmod(0o755)
+    fake_z = tmp / "zellij"; fake_z.write_text("#!/bin/sh\nexit 0\n"); fake_z.chmod(0o755)
+    r2 = _zos_layout(env={"ZELLIJ": "1", "OPENSHELL_BIN": str(fake_os), "ZELLIJ_BIN": str(fake_z)})
+    assert r2.returncode != 0
+    assert "Zellij" in r2.stderr or "zellij" in r2.stderr.lower()
+
+def test_zos_fails_when_sandbox_missing(tmp_path):
+    fake_os = tmp_path / "openshell"
+    fake_os.write_text("#!/bin/sh\nexit 1\n"); fake_os.chmod(0o755)
+    fake_z = tmp_path / "zellij"
+    fake_z.write_text("#!/bin/sh\nexit 0\n"); fake_z.chmod(0o755)
+    r = _zos_layout(env={"OPENSHELL_BIN": str(fake_os), "ZELLIJ_BIN": str(fake_z), "ZELLIJ": ""})
+    assert r.returncode != 0
+    assert "create-sandbox" in r.stderr.lower() or "not found" in r.stderr.lower()
+
+def test_zos_attach_vs_new_session(tmp_path):
+    # session exists -> attach
+    fake_os = tmp_path / "openshell"
+    fake_os.write_text("#!/bin/sh\nexit 0\n"); fake_os.chmod(0o755)
+    log = tmp_path / "zellij.log"
+    fake_z = tmp_path / "zellij"
+    fake_z.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\nif echo \"$@\" | grep -q list-sessions; then echo \"openshell-opencode-dev\"; exit 0; fi\nexit 0\n"); fake_z.chmod(0o755)
+    r = _zos_layout(env={"OPENSHELL_BIN": str(fake_os), "ZELLIJ_BIN": str(fake_z), "ZELLIJ": ""})
+    assert r.returncode == 0
+    assert "attach" in log.read_text()
+    # session absent -> new session
+    fake_z2 = tmp_path / "zellij2"
+    fake_z2.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\nif echo \"$@\" | grep -q list-sessions; then exit 0; fi\nexit 0\n"); fake_z2.chmod(0o755)
+    log.write_text("")
+    r2 = _zos_layout(env={"OPENSHELL_BIN": str(fake_os), "ZELLIJ_BIN": str(fake_z2), "ZELLIJ": ""})
+    assert r2.returncode == 0
+    assert "--new-session-with-layout" in log.read_text()
+
+
