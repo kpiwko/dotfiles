@@ -222,19 +222,24 @@ Verified in a live run on 2026-11-23 against the devcluster gateway (sandbox
 - **Deny-by-default.** A request from the sandbox to `registry.npmjs.org` fails
   at connect, and the OTEL plugin only loads because it is baked into the image.
 
+Verified in a live run on 2026-12-10 against the devcluster gateway (sandbox
+`opencode-stage2`, `devcluster-k8s` / `https://127.0.0.1:17910`, same pinned image):
+
+- **Stage 2 config upload & layout (F3 settled).** All 9 files (`opencode.json`, `AGENTS.md`, 6 `agents/*.md`, `skills/code-quality/SKILL.md`) landed in the expected `/sandbox/.config/opencode/` hierarchy as regular files (no symlinks), confirming `sandbox upload` preserves directory basenames (`agents/`, `skills/`) when `/sandbox/.config/opencode` already exists. `command -v opencode` resolved to `/usr/local/bin/opencode`.
+- **Image `git` readiness (Stage 3 input).** `command -v git` returned `git-absent` in the pinned UBI9 image — Stage 3 will need `git` added to `ghcr.io/kpiwko/opencode-sandbox`.
+- **Native Gemini & OpenAI-compatible inference.** `opencode run --model agentgateway-gemini/architect "reply with the single word ready"` succeeded (`ready`, exit 0; OCSF/sandbox log showed `ALLOWED POST .../v1beta/models/architect:streamGenerateContent`). `opencode run --model agentgateway/reviewer "reply with the single word ready"` succeeded (`ready`, exit 0; `ALLOWED POST .../v1/chat/completions`). No `policy_denied` for allowed paths; expected denials observed only for unallowed `models.opencode.ai:443` and OTel `/v1/logs` & `/v1/metrics`.
+- **Multi-agent delegation (`orchestrator -> worker`).** Default `orchestrator` (`agentgateway-gemini/architect`) delegated to `@worker` (`agentgateway/worker`), creating `/sandbox/stage2-check.txt` containing `stage2-ok`.
+- **`sandbox stop` / `sandbox start` persistence.** `opencode.json`, `AGENTS.md`, `/sandbox/.local/share/opencode/opencode.db`, and `/sandbox/stage2-check.txt` persisted across `Stopped` -> `Ready`, and post-restart inference succeeded (`agentgateway/worker` -> `persisted`). Note: `agentgateway/illusionist` returned AgentGateway RBAC `Error: model is not authorized for this user` (not a sandbox policy denial).
+- **Hard Landlock & deny-by-default negative checks.** `sandbox get` confirmed `landlock.compatibility: hard_requirement`, `enforcement: enforce`, and 2 endpoints; `curl https://registry.npmjs.org` failed (exit 7); writes to `/usr/local/bin` and `/etc` failed (`Permission denied`); unconfigured `agentgateway-gemini/nonexistent` failed closed (`Model unavailable`).
+- **MLflow Experiment 23 telemetry.** Both OpenCode (`os.type=linux`) and paired AgentGateway traces (`architect`/`reviewer`/`worker`) landed in Experiment 23 and correlated via `mlflow.trace.session`.
+
 Still unverified:
 
 - **Duplicate-name create behaviour.** The CLI's own response to an existing
   name has not been exercised; the wrapper's `sandbox get` pre-check is what
   refuses the case.
-- **Stage 2 live checks pending Task 5 on `--name opencode-stage2`.** `agentgateway-gemini/architect`, `orchestrator -> worker` delegation, and `sandbox stop`/`start` persistence remain unverified until observed.
-- **Trace linkage between OpenCode and AgentGateway spans.** One run still
-  becomes two traces. The gateway is not the cause: a direct request carrying
-  `traceparent: 00-<trace-id>-<span-id>-01` is stored under exactly that trace
-  id, so it continues sampled client traces. The plugin option
-  `tracePropagationProviders: ["agentgateway"]` is set here and in the host
-  config, and the host splits the same way, so the missing injection sits in the
-  plugin or in what OpenCode hands it — not in this stage's configuration.
+- **Additional Stage 2 model aliases.** Individual live runs of the remaining non-exercised model aliases (`omnipower`, `spade`, `supercoder`) and `sandbox-git`/Stage 3 bundle sync remain unverified.
+- **Trace linkage between OpenCode and AgentGateway spans.** Single-`trace_id` joining between OpenCode and AgentGateway is blocked upstream by `anomalyco/opencode#49038` — one run still becomes two traces correlated via `mlflow.trace.session`. The gateway is not the cause: a direct request carrying `traceparent: 00-<trace-id>-<span-id>-01` is stored under exactly that trace id. The plugin option `tracePropagationProviders: ["agentgateway", "agentgateway-gemini"]` is set, so the missing injection sits in the plugin or in what OpenCode hands it.
 
 ## Image fallback (manual, not automatic)
 
@@ -347,6 +352,7 @@ and then fails to resolve any model — verified in a live sandbox.
 | OTEL plugin | `2.1.0`, baked in at `/usr/local/share/opencode/plugins/opencode-plugin-otel` |
 | Workdir | `/sandbox`; the image declares `USER sandbox` (uid 998) for native runs |
 | Platforms | `linux/amd64`, `linux/arm64` |
+| `git` | absent (`git-absent`; Stage 3 will add `git` to `ghcr.io/kpiwko/opencode-sandbox`) |
 | Extras | `pytest` (`9.2.0`) available on `PATH` |
 
 One surprise worth knowing when debugging: OpenShell does **not** run the image as
