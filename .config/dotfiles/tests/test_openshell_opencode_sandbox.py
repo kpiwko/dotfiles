@@ -143,7 +143,7 @@ SENTINEL_KEY = "sk-agentgateway-sentinel-2f9c1d7b4a"
 
 IMAGE = (
     "ghcr.io/kpiwko/opencode-sandbox@sha256:"
-    "98e59336738190566517870f425ec5c5be9ed8bf853cbe2482739a54bdb34de6"
+    "200e2bb3be82c0c980901c97f6365bf748ade23c4aa2855c31efff71225b1eaf"
 )
 
 
