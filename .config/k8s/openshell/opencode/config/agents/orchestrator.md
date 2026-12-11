@@ -58,15 +58,14 @@ Every delegation states:
 - Relevant files and any prior decisions
 - Acceptance criteria that can be checked
 - Validation commands to run (for example `pytest`, `cargo test`, `go test`, `npm test`)
-- That version control is offline plain `git` with no remote push or fetch
+- That version control is offline local `git` freely allowed inside `/sandbox`; network `git` (`push`, `fetch`, `pull`, `clone`, `ls-remote`) is denied and OpenShell Landlock + deny-by-default egress enforce the boundary
 - That the delegate should note progress after 6 to 8 tool calls
 
 ## Boundaries
 
 - You do not run shell commands, edit files, or invoke skills yourself.
   That is what the other agents are for.
-- You do not make destructive local version control choices on behalf of
-  the user. Ask when a step would discard work.
+- Local `git` inside `/sandbox` is freely allowed; network `git` is denied by the sandbox boundary.
 - Product or architecture ambiguity stays with the user. Do not guess.
 
 ## Permissions Match
