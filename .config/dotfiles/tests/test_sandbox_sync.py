@@ -25,45 +25,39 @@ def _run(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedP
     return subprocess.run([str(BIN), *args], capture_output=True, text=True, env=e)
 
 
-def make_fake_openshell(tmp_path: Path, *, phase: str = "Ready", fake_free_kb: int | None = None, hijack_download: Path | None = None) -> Path:
-    """Real-behavior fake OPENSHELL_BIN with gateway flag handling."""
+def make_fake_openshell(tmp_path: Path, *, phase: str = "Ready", fake_free_kb: int | None = None, fail_df: bool = False, hijack_download: Path | None = None) -> Path:
     tmp_path.mkdir(parents=True, exist_ok=True)
     record = tmp_path / "openshell-argv.log"
     record.touch()
     state = tmp_path / "phase_state"
     state.write_text(phase)
     fake = tmp_path / "openshell"
-    free_line = f'    echo "{fake_free_kb}"' if fake_free_kb is not None else '    echo "9999999"'
-    hijack = ""
-    if hijack_download is not None:
-        hijack = textwrap.dedent(f"""
-            if [ "${{1:-}}" = "sandbox" ] && [ "${{2:-}}" = "download" ]; then
-              cp "{hijack_download}" "$4" 2>/dev/null || cp "{hijack_download}" "$4/bundle.bundle" 2>/dev/null || true
-              exit 0
-            fi
-        """)
     fake.write_text(
         "#!/bin/sh\n"
         "set -u\n"
         "{\n  printf 'BEGIN\\n'; for a in \"$@\"; do printf 'ARG %s\\n' \"$a\"; done; printf 'END\\n';\n"
         f"}} >> \"{record}\"\n"
         "while [ $# -ge 2 ] && { [ \"$1\" = \"-g\" ] || [ \"$1\" = \"--gateway-endpoint\" ]; }; do shift 2; done\n"
-        + hijack
-        + "if [ \"${1:-}\" = \"sandbox\" ] && [ \"${2:-}\" = \"get\" ]; then\n"
+        "if [ \"${1:-}\" = \"sandbox\" ] && [ \"${2:-}\" = \"get\" ]; then\n"
         "  CUR=$(cat \"" + str(state) + "\")\n"
         "  printf 'Sandbox:\\n  Name: %s\\n  Phase: %s\\n' \"${3:-mysandbox}\" \"$CUR\"\n"
         "  exit 0\n"
         "fi\n"
         "if [ \"${1:-}\" = \"sandbox\" ] && [ \"${2:-}\" = \"start\" ]; then\n"
         "  echo Ready > \"" + str(state) + "\"\n  exit 0\nfi\n"
-        "if [ \"${1:-}\" = \"sandbox\" ] && [ \"${2:-}\" = \"exec\" ]; then\n"
-        "  # handle df -Pk and other execs: try to simulate free_space and generic success\n"
-        "  for a in \"$@\"; do case \"$a\" in *\"df \"*|*\"df -\"*) " + free_line + "; exit 0;; esac; done\n"
-        "  exit 0\n"
-        "fi\n"
-        "if [ \"${1:-}\" = \"sandbox\" ] && [ \"${2:-}\" = \"upload\" ]; then exit 0; fi\n"
+        "if [ \"${1:-}\" = \"sandbox\" ] && [ \"${2:-}\" = \"upload\" ]; then\n"
+        "  mkdir -p \"$(dirname \"$5\")\" && cp \"$4\" \"$5\"\n  exit 0\nfi\n"
         "if [ \"${1:-}\" = \"sandbox\" ] && [ \"${2:-}\" = \"download\" ]; then\n"
-        "  mkdir -p \"$4\" 2>/dev/null; touch \"$4/bundle.bundle\" 2>/dev/null; exit 0\nfi\n"
+        "  if [ -n \"" + (str(hijack_download) if hijack_download else "") + "\" ]; then SRC=\"" + (str(hijack_download) if hijack_download else "") + "\"; else SRC=\"$4\"; fi\n"
+        "  if [ ! -f \"$SRC\" ]; then echo \"error: not found: $SRC\" >&2; exit 1; fi\n"
+        "  if [ -d \"$5\" ]; then cp \"$SRC\" \"$5/$(basename \"$4\")\"; else mkdir -p \"$(dirname \"$5\")\" && cp \"$SRC\" \"$5\"; fi\n  exit 0\nfi\n"
+        "if [ \"${1:-}\" = \"sandbox\" ] && [ \"${2:-}\" = \"exec\" ]; then\n"
+        "  while [ $# -gt 0 ] && [ \"$1\" != \"--\" ]; do shift; done; [ $# -gt 0 ] && shift\n"
+        "  case \"$*\" in *\"df -Pk\"*)\n"
+        + ("    echo \"df: simulated error\" >&2; exit 1\n" if fail_df else "")
+        + ("    printf \"Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/fake 2097152 0 " + str(fake_free_kb) + " 1% /sandbox\\n\"; exit 0\n" if fake_free_kb is not None and not fail_df else "")
+        + "    ;; esac\n"
+        "  exec \"$@\"\nfi\n"
         "exit 0\n"
     )
     fake.chmod(0o755)
