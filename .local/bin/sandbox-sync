@@ -61,12 +61,44 @@ def _utc_now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 def remote_repo_probe(client, sandbox: str, remote_path: str, host_head: str | None = None) -> dict:
-    r=client.exec(sandbox, ["sh","-c","if [ ! -e \"$1\" ]; then echo \"{\\\"exists\\\":false}\"; exit 0; fi; if [ ! -d \"$1/.git\" ]; then echo \"{\\\"exists\\\":true,\\\"is_git\\\":false}\"; exit 0; fi; head=$(git -C \"$1\" rev-parse HEAD 2>/dev/null || echo \"\"); dirty=$(git -C \"$1\" status --porcelain 2>/dev/null | wc -l); dirty=$(echo $dirty | tr -d \" \"); printf \"{\\\"exists\\\":true,\\\"is_git\\\":true,\\\"head\\\":\\\"%s\\\",\\\"dirty\\\":%s}\" \"$head\" \"${dirty:-0}\"", "_", remote_path])
-    import json as _json
-    try:
-        return _json.loads(r.stdout.strip().splitlines()[-1])
-    except Exception:
-        return {"exists": False}
+    script = (
+        'D="$1"; B="${2:-}"; '
+        'if [ -L "$D" ]; then printf "EXISTS=1\\nDIR_SYMLINK=1\\nGIT_SYMLINK=0\\nIS_GIT=0\\nHEAD=\\nDIRTY=0\\nAHEAD=-1\\n"; exit 0; fi; '
+        'if [ ! -e "$D" ]; then printf "EXISTS=0\\nDIR_SYMLINK=0\\nGIT_SYMLINK=0\\nIS_GIT=0\\nHEAD=\\nDIRTY=0\\nAHEAD=-1\\n"; exit 0; fi; '
+        'if [ ! -d "$D" ]; then printf "EXISTS=1\\nDIR_SYMLINK=0\\nGIT_SYMLINK=0\\nIS_GIT=0\\nHEAD=\\nDIRTY=0\\nAHEAD=-1\\n"; exit 0; fi; '
+        'GS=0; if [ -L "$D/.git" ]; then GS=1; fi; '
+        'IG=0; if [ "$GS" = "0" ] && [ -d "$D/.git" ]; then IG=1; fi; '
+        'H=""; DR=0; AH=-1; '
+        'if [ "$IG" = "1" ]; then '
+        '  H=$(git -C "$D" rev-parse HEAD 2>/dev/null || true); '
+        '  DR=$(git -C "$D" status --porcelain 2>/dev/null | wc -l | tr -d " "); [ -z "$DR" ] && DR=0; '
+        '  if [ -n "$B" ] && [ -n "$H" ]; then AH=$(git -C "$D" rev-list --count "$B..HEAD" 2>/dev/null || echo -1); fi; '
+        'fi; '
+        'printf "EXISTS=1\\nDIR_SYMLINK=0\\nGIT_SYMLINK=%s\\nIS_GIT=%s\\nHEAD=%s\\nDIRTY=%s\\nAHEAD=%s\\n" "$GS" "$IG" "$H" "$DR" "$AH"'
+    )
+    argv = ["sh", "-c", script, "_", remote_path]
+    if host_head:
+        argv.append(host_head)
+    r = client.exec(sandbox, argv)
+    if r.returncode != 0:
+        raise SyncError(f"remote probe failed for {remote_path}: {r.stderr.strip() or r.stdout.strip() or f'exit {r.returncode}'}")
+    parsed: dict[str, str] = {}
+    for line in r.stdout.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            parsed[k.strip()] = v.strip()
+    if "EXISTS" not in parsed:
+        raise SyncError(f"remote probe returned unparseable output for {remote_path}: {r.stdout.strip()!r}")
+    return {
+        "exists": parsed["EXISTS"] == "1",
+        "dir_symlink": parsed.get("DIR_SYMLINK") == "1",
+        "git_symlink": parsed.get("GIT_SYMLINK") == "1",
+        "is_git": parsed.get("IS_GIT") == "1",
+        "head": parsed.get("HEAD", ""),
+        "dirty": int(parsed.get("DIRTY", "0") or 0),
+        "ahead_count": int(parsed.get("AHEAD", "-1") or -1),
+    }
+
 
 # --- host repo ---
 @dataclass
@@ -298,7 +330,10 @@ class OpenShellClient:
         return local_dest_dir
 
     def free_space_kb(self, sandbox: str, remote_dir: str) -> int | None:
-        r = self._run(["sandbox", "exec", "-n", sandbox, "--", "sh", "-c", f"df -Pk {remote_dir} | tail -1 | awk '{{print $4}}'"])
+        r = self._run(
+            ["sandbox", "exec", "-n", sandbox, "--", "sh", "-c", 'mkdir -p -- "$1" 2>/dev/null || true; df -Pk -- "$1" | tail -1 | awk \'{print $4}\'', "_", remote_dir],
+            check=False,
+        )
         if r.returncode != 0:
             return None
         try:
@@ -426,6 +461,13 @@ def cmd_push(args, state_dir: Path):
             return 1
         mode = "fresh" if not exists else ("force-reset" if args.force_reset else "update")
         if exists and args.update:
+            if probe["dir_symlink"] or probe["git_symlink"]:
+                print("error: remote .git is symlink", file=sys.stderr)
+                return 1
+            if not probe["is_git"] or not probe["head"]:
+                if not args.force_reset:
+                    print("error: unreadable remote repo, use --force", file=sys.stderr)
+                    return 1
             if probe["dirty"] > 0 and not args.force_reset:
                 print("error: dirty sandbox worktree", file=sys.stderr)
                 return 1
@@ -623,7 +665,9 @@ def audit_incoming_tree(host_worktree: Path, old_head: str, incoming_ref: str, a
         i+=1
 
 def remote_remove_slot(client, sandbox, remote_root, slot):
-    client.exec(sandbox, ["sh","-c",'rm -rf -- "$1"',"_",str(remote_root / "work" / slot)], check=False)
+    r = client.exec(sandbox, ["sh", "-c", 'rm -rf -- "$1"', "_", str(remote_root / "work" / slot)], check=False)
+    if r.returncode != 0:
+        raise SyncError(f"failed to remove remote directory {str(remote_root / 'work' / slot)}: {r.stderr.strip()}")
 
 def verify_and_apply_bundle(
     host_worktree: Path,
@@ -762,8 +806,10 @@ def cmd_pull(args, state_dir: Path):
         probe = remote_repo_probe(client, sandbox_name, str(dest_path))
         if not probe.get("exists"):
             print("error: remote directory missing - sandbox may have been recreated, push again", file=sys.stderr); return 1
-        if probe.get("git_symlink"):
+        if probe.get("dir_symlink") or probe.get("git_symlink"):
             print("error: remote .git is symlink", file=sys.stderr); return 1
+        if not probe.get("is_git") or not probe.get("head"):
+            print("error: unreadable remote repo, use --force", file=sys.stderr); return 1
         if probe.get("dirty",0) and not getattr(args,"allow_sandbox_dirty",False):
             print("error: dirty sandbox worktree", file=sys.stderr); return 1
         if probe.get("dirty",0) and getattr(args,"allow_sandbox_dirty",False):
@@ -860,8 +906,8 @@ def cmd_status(args, state_dir: Path):
             try:
                 host_head = subprocess.run(["git","-C",host_wt,"rev-parse","HEAD"], capture_output=True, text=True).stdout.strip()
             except: pass
-        probe = remote_repo_probe(client, sandbox_name, str(remote_root / "work" / slot), host_head=host_head or None) if "host_head" in dir() else remote_repo_probe(client, sandbox_name, str(remote_root / "work" / slot))
-        # fallback for probes without host_head param
+        baseline = entry.get("last_pulled_sandbox_oid") or host_head or entry.get("last_pushed_oid") or entry.get("base_oid") or ""
+        probe = remote_repo_probe(client, sandbox_name, str(remote_root / "work" / slot), host_head=baseline or None)
         if not probe.get("exists"):
             rows.append({"slot":slot,"branch":entry.get("branch",""),"ahead":0,"behind":0,"dirty":"remote directory missing","phase":phase or "Ready"})
             continue
@@ -869,10 +915,12 @@ def cmd_status(args, state_dir: Path):
         ahead=behind=0
         sb_head=probe.get("head","")
         if sb_head and host_head:
-            if sb_head in (host_head, entry.get("last_pulled_sandbox_oid")):
+            if probe.get("ahead_count", -1) >= 0:
+                ahead = probe.get("ahead_count", 0)
+            elif sb_head in (host_head, entry.get("last_pulled_sandbox_oid")):
                 ahead=0
             else:
-                ahead = probe.get("ahead_count",0)
+                ahead = 0
             # behind
             known = subprocess.run(["git","-C",host_wt,"cat-file","-e",sb_head], capture_output=True) if host_wt else None
             if known and known.returncode==0:
@@ -919,6 +967,8 @@ def cmd_rm(args, state_dir: Path):
     if entry and not getattr(args,"force",False):
         probe = remote_repo_probe(client, sandbox_name, str(dest_path))
         if probe.get("exists"):
+            if not probe.get("is_git") or not probe.get("head"):
+                print("error: unreadable remote repo, use --force", file=sys.stderr); return 1
             if probe.get("dirty",0)>0:
                 print("error: dirty sandbox, use --force", file=sys.stderr); return 1
             sb_head = probe.get("head","")

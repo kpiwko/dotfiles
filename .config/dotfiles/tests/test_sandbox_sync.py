@@ -730,3 +730,89 @@ def test_invalid_sandbox_name_or_slot_exits_cleanly_without_traceback(tmp_path: 
             assert r.returncode!=0
             assert "error:" in r.stderr.lower()
             assert "Traceback" not in r.stderr
+
+# ---- F13-F16 regression tests ----
+def _patch_fake_for_probe_failure():
+    pass
+
+def test_pull_and_push_update_reject_symlinked_remote_git(tmp_path: Path) -> None:
+    pr, wt = init_host_repo_and_worktree(tmp_path/"symgit", branch="feat/symgit")
+    sandbox_root=tmp_path/"sandbox_symgit"; sandbox_root.mkdir()
+    fake=make_fake_openshell(tmp_path/"fake_symgit", phase="Ready")
+    state_dir=tmp_path/"state_symgit"
+    env={**os.environ,"OPENSHELL_BIN":str(fake),"SANDBOX_SYNC_STATE_DIR":str(state_dir),"SANDBOX_SYNC_REMOTE_ROOT":str(sandbox_root)}
+    env.pop("UV_WORKING_DIRECTORY",None); env.pop("UV_PROJECT_ENVIRONMENT",None)
+    assert subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env).returncode==0
+    repo=list((sandbox_root/"work").rglob(".git"))[0].parent
+    # replace .git with symlink
+    import shutil as _sh
+    _sh.rmtree(repo/".git")
+    tmp_target=tmp_path/"sym_target"; tmp_target.mkdir()
+    (repo/".git").symlink_to(tmp_target)
+    r=subprocess.run([str(BIN),"pull","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env)
+    assert r.returncode!=0 and "symlink" in r.stderr.lower()
+    # push --update should also reject
+    (wt/"b.txt").write_text("b"); subprocess.run(["git","-C",str(wt),"add","."],check=True); subprocess.run(["git","-C",str(wt),"commit","-m","b"],check=True)
+    r2=subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt),"--update"], capture_output=True, text=True, env=env)
+    assert r2.returncode!=0 and "symlink" in r2.stderr.lower()
+
+def test_probe_exec_failure_fails_closed_on_push_and_rm(tmp_path: Path) -> None:
+    pr, wt = init_host_repo_and_worktree(tmp_path/"probefail", branch="feat/probefail")
+    sandbox_root=tmp_path/"sandbox_probe"; sandbox_root.mkdir()
+    # make fake that fails probe exec (contains rev-parse HEAD)
+    def make_fake_probe_fail(tmp_path_inner: Path, **kw):
+        fake = make_fake_openshell(tmp_path_inner, phase="Ready", **kw)
+        orig = fake.read_text()
+        # inject failure for rev-parse HEAD probes
+        patched = orig.replace('exec "$@"', 'case "$*" in *"rev-parse HEAD"*) echo "probe fail" >&2; exit 1;; esac\n  exec "$@"')
+        fake.write_text(patched)
+        fake.chmod(0o755)
+        return fake
+    fake=make_fake_probe_fail(tmp_path/"fake_probe")
+    state_dir=tmp_path/"state_probe"
+    env={**os.environ,"OPENSHELL_BIN":str(fake),"SANDBOX_SYNC_STATE_DIR":str(state_dir),"SANDBOX_SYNC_REMOTE_ROOT":str(sandbox_root)}
+    env.pop("UV_WORKING_DIRECTORY",None); env.pop("UV_PROJECT_ENVIRONMENT",None)
+    # initial push should fail closed (probe fails) - test push without existing slot would still probe
+    # First push with failing probe: fresh (no exists yet) but probe fails so push should fail
+    # Instead create a successful initial push then test probe failure on subsequent ops
+    fake_ok=make_fake_openshell(tmp_path/"fake_probe_ok", phase="Ready")
+    env_ok={**os.environ,"OPENSHELL_BIN":str(fake_ok),"SANDBOX_SYNC_STATE_DIR":str(state_dir),"SANDBOX_SYNC_REMOTE_ROOT":str(sandbox_root)}
+    env_ok.pop("UV_WORKING_DIRECTORY",None); env_ok.pop("UV_PROJECT_ENVIRONMENT",None)
+    assert subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env_ok).returncode==0
+    j=json.loads((state_dir/"sandboxes"/"opencode-stage2.json").read_text())
+    slot=list(j["repos"].keys())[0]
+    # now use failing fake for rm and push --update
+    r=subprocess.run([str(BIN),"rm","opencode-stage2","--dest",slot], capture_output=True, text=True, env=env)
+    assert r.returncode!=0
+    # metadata should still exist
+    j2=json.loads((state_dir/"sandboxes"/"opencode-stage2.json").read_text())
+    assert slot in j2["repos"]
+    # remote dir still exists
+    assert (sandbox_root/"work"/slot).exists()
+    # push --update should also fail closed (probe error) without uploading
+    (wt/"c.txt").write_text("c"); subprocess.run(["git","-C",str(wt),"add","."],check=True); subprocess.run(["git","-C",str(wt),"commit","-m","c"],check=True)
+    log_before=(tmp_path/"fake_probe"/"openshell-argv.log").read_text()
+    r2=subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt),"--update"], capture_output=True, text=True, env=env)
+    assert r2.returncode!=0
+    # should not have uploaded (no upload after probe fail)
+    log_after=(tmp_path/"fake_probe"/"openshell-argv.log").read_text()
+    assert "upload" not in log_after[len(log_before):].lower()
+
+def test_status_reports_real_ahead_count_for_sandbox_commits(tmp_path: Path) -> None:
+    pr, wt = init_host_repo_and_worktree(tmp_path/"ahead", branch="feat/ahead")
+    sandbox_root=tmp_path/"sandbox_ahead"; sandbox_root.mkdir()
+    fake=make_fake_openshell(tmp_path/"fake_ahead", phase="Ready")
+    state_dir=tmp_path/"state_ahead"
+    env={**os.environ,"OPENSHELL_BIN":str(fake),"SANDBOX_SYNC_STATE_DIR":str(state_dir),"SANDBOX_SYNC_REMOTE_ROOT":str(sandbox_root)}
+    env.pop("UV_WORKING_DIRECTORY",None); env.pop("UV_PROJECT_ENVIRONMENT",None)
+    assert subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env).returncode==0
+    repo=list((sandbox_root/"work").rglob(".git"))[0].parent
+    for i in range(2):
+        (repo/f"f{i}.txt").write_text(str(i)); subprocess.run(["git","-C",str(repo),"add","."],check=True); subprocess.run(["git","-C",str(repo),"commit","-m",f"c{i}"],check=True)
+    r=subprocess.run([str(BIN),"status","opencode-stage2","--json"], capture_output=True, text=True, env=env)
+    assert r.returncode==0, r.stderr
+    j=json.loads(r.stdout)
+    repos=j.get("repos", j if isinstance(j, list) else [])
+    assert len(repos)>=1
+    repo_entry=repos[0]
+    assert repo_entry["ahead"]==2, f"expected ahead 2 got {repo_entry}"
