@@ -4,6 +4,10 @@
   "theme": {
     "name": "solarized"
   },
+  "highlights": false,
+  "prompt": {
+    "hints": false
+  },
   "mouse": true,
   "tabs": {
     "mode": "on",
