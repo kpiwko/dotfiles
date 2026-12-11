@@ -1409,6 +1409,35 @@ def test_zos_here_resolves_synced_worktree_and_rejects_unmapped_or_ambiguous(tmp
     assert "sandbox-sync push" in r4.stderr
 
 @pytest.mark.binary("zos")
+def test_zos_here_positional_sandbox_filters_strictly(tmp_path):
+    repo = tmp_path / "myrepo2"
+    repo.mkdir()
+    import subprocess as sp2
+    sp2.run(["git","init",str(repo)], check=True, capture_output=True)
+    sp2.run(["git","-C",str(repo),"config","user.email","a@a.com"], check=True)
+    sp2.run(["git","-C",str(repo),"config","user.name","A"], check=True)
+    (repo / "f.txt").write_text("hi")
+    sp2.run(["git","-C",str(repo),"add","."], check=True)
+    sp2.run(["git","-C",str(repo),"commit","-m","init"], check=True, capture_output=True)
+    state_dir = tmp_path / "state2"
+    sb_dir = state_dir / "sandboxes"
+    sb_dir.mkdir(parents=True)
+    # two entries same host_worktree different sandbox
+    data = {
+        "opencode-dev": {"schema_version":1,"sandbox":"opencode-dev","repos":{"repo-a":{"sandbox_dir":"/sandbox/work/repo-a","host_worktree":str(repo),"host_primary_repo":str(repo),"branch":"main"}}},
+        "opencode-stage2": {"schema_version":1,"sandbox":"opencode-stage2","repos":{"repo-b":{"sandbox_dir":"/sandbox/work/repo-b","host_worktree":str(repo),"host_primary_repo":str(repo),"branch":"main"}}},
+    }
+    fake_sync = tmp_path / "sandbox-sync"
+    fake_sync.write_text("#!/bin/sh\ncat <<JSON\n" + json.dumps(data) + "\nJSON\n")
+    fake_sync.chmod(0o755)
+    env = {"SANDBOX_SYNC_BIN": str(fake_sync)}
+    r = subprocess.run([str(ZOS), "opencode-stage2", "--here", "--print-layout"], capture_output=True, text=True, cwd=str(repo), env={**os.environ, **env})
+    assert r.returncode == 0, r.stderr
+    assert "opencode-stage2" in r.stdout
+    assert "/sandbox/work/repo-b" in r.stdout
+    assert "/sandbox/work/repo-a" not in r.stdout
+
+@pytest.mark.binary("zos")
 def test_zos_missing_remote_dir_fails_before_zellij(tmp_path):
     fake_os = tmp_path / "openshell"
     fake_os.write_text("#!/bin/sh\nwhile [ $# -ge 2 ] && { [ \"$1\" = \"-g\" ] || [ \"$1\" = \"--gateway-endpoint\" ]; }; do shift 2; done\nif [ \"$1\" = \"sandbox\" ] && [ \"$2\" = \"get\" ]; then printf 'Sandbox:\\n  Phase: Ready\\n'; exit 0; fi\nif [ \"$1\" = \"sandbox\" ] && [ \"$2\" = \"exec\" ]; then exit 1; fi\nexit 0\n")
