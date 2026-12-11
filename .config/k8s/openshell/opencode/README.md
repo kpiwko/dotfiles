@@ -344,10 +344,10 @@ sandbox-sync push opencode-dev --dest custom-slot   # explicit slot
 sandbox-sync push opencode-dev --path ~/devel/repo-a --dest repo-a
 
 # enter sandbox (multi-repo ergonomics via zos)
-zos --work # zos opencode-dev --work                             # /sandbox/work (all repos)
-zos --repo repo-a  # e.g. zos opencode-dev --repo repo-a                      # /sandbox/work/repo-a
+zos --work                             # /sandbox/work (all repos)
+zos --repo repo-a                      # /sandbox/work/repo-a
 zos opencode-dev --repo project/dep-a               # /sandbox/work/project/dep-a (nested)
-zos --here  # zos opencode-dev --here                             # resolve from current host worktree via sandbox-sync list --json
+zos --here                             # resolve from current host worktree via sandbox-sync list --json
 
 # inside sandbox: offline plain git only (no sandbox-git/sandbox-glab, no forge creds)
 # origin/<base> is a local offline baseline ref for `git diff origin/<base>...HEAD`
@@ -368,13 +368,13 @@ Multi-repo single-sandbox: `/sandbox/work/repo-a`, `/sandbox/work/repo-b`, `/san
 
 ### Host-side SSH commit signing
 
-Inside `/sandbox` the git config sets `commit.gpgsign = false` and `tag.gpgsign = false`; zero signing keys ever enter the sandbox. By default `sandbox-sync pull` is `--ff-only` and preserves the unsigned sandbox commits. If the host has `commit.gpgsign=true`, `pull` prints a note reminding the operator. Use `pull --sign` to sign the newly pulled commits on the host via `git rebase --gpg-sign --force-rebase` while tracking `last_pulled_sandbox_oid` separately from `last_pulled_oid`.
+Inside `/sandbox` the git config sets `commit.gpgsign = false` and `tag.gpgsign = false`; zero signing keys ever enter the sandbox. By default `sandbox-sync pull` is `--ff-only` and preserves the unsigned sandbox commits. If the host has `commit.gpgsign=true`, `pull` prints a note reminding the operator. Use `pull --sign` to sign the newly pulled commits on the host via `git rebase --gpg-sign --force-rebase` while tracking `last_pulled_sandbox_oid` separately from `last_pulled_oid`. After `sandbox-sync pull --sign` rewrites host commits with SSH signatures, run `sandbox-sync push --update` (which detects 0 unpulled sandbox commits and updates cleanly without `--force-reset`) before making or pulling additional sandbox commits.
 
 ### Host-side outbound verification boundary (7 stages)
 
 Every outbound `pull` bundle is verified on the host before any fast-forward:
 
-1. Regular-file header and size cap (`SANDBOX_SYNC_MAX_BUNDLE_MB`, default 512 MiB).
+1. Regular-file header and size cap (`SANDBOX_SYNC_MAX_BUNDLE_MB`, default 256 MiB).
 2. `git bundle list-heads` single-ref check (exactly one `refs/heads/<branch>`).
 3. `git bundle verify`.
 4. `git fetch` with `fsckObjects=true` and `core.hooksPath=/dev/null` into `refs/sandbox-sync/incoming/<slot>`.

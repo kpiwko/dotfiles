@@ -39,7 +39,7 @@ while [[ $# -gt 0 ]]; do
         *) POSITIONAL+=("$1"); shift ;;
     esac
 done
-if [[ ${#POSITIONAL[@]} -ge 1 ]]; then SANDBOX_NAME="${POSITIONAL[0]}"; fi
+if [[ ${#POSITIONAL[@]} -ge 1 ]]; then SANDBOX_NAME="${POSITIONAL[0]}"; SANDBOX_NAME_EXPLICIT=1; fi
 if [[ ${#POSITIONAL[@]} -ge 2 ]]; then if [[ -n "$DIR_SELECTOR" ]]; then echo "zos: error: conflicting directory selectors: positional dir vs $DIR_SELECTOR" >&2; usage; exit 2; fi; SANDBOX_DIR="${POSITIONAL[1]}"; fi
 if [[ ${#POSITIONAL[@]} -gt 2 ]]; then echo "zos: error: too many positional arguments" >&2; usage; exit 2; fi
 
@@ -111,50 +111,6 @@ if [[ "$HERE" -eq 1 ]]; then
     _toplevel=$(printf '%s' "$_toplevel" | sed 's|/$||')
     _sync_bin="${SANDBOX_SYNC_BIN:-sandbox-sync}"
     _sync_json=$("$_sync_bin" list --json 2>/dev/null) || { echo "zos: error: failed to run $_sync_bin list --json" >&2; exit 1; }
-    _match_count=$(printf '%s' "$_sync_json" | python3 -c "
-import json,sys,os
-data=json.load(sys.stdin)
-# data may be dict with repos or list
-repos=[]
-if isinstance(data, dict):
-    # Could be single sandbox file or dict of entries
-    if 'repos' in data:
-        for slot,info in data['repos'].items():
-            repos.append((data.get('sandbox',''), slot, info))
-    else:
-        for k,v in data.items():
-            if isinstance(v, dict) and 'repos' in v:
-                for slot,info in v['repos'].items():
-                    repos.append((k, slot, info))
-            elif isinstance(v, dict) and 'host_worktree' in v:
-                repos.append((k, '', v))
-elif isinstance(data, list):
-    for entry in data:
-        sandbox=entry.get('sandbox','')
-        for slot,info in entry.get('repos',{}).items():
-            repos.append((sandbox, slot, info))
-        if 'host_worktree' in entry:
-            repos.append((sandbox, '', entry))
-toplevel=os.environ.get('_ZOS_TOPLEVEL','')
-# Actually read from env passed via python
-import os as _os
-toplevel=_os.environ.get('ZOS_TOPLEVEL','')
-# Fallback: use arg
-# We will pass toplevel as env
-pass
-" 2>&1) || true
-    # simpler: use python to filter directly
-    _resolved=$(ZOS_TOPLEVEL="$_toplevel" ZOS_SANDBOX_NAME="$SANDBOX_NAME" ZOS_HERE_EXPLICIT="$([ -n "${SANDBOX_NAME_EXPLICIT:-}" ] && echo 1 || echo 0)" python3 <<'PYEOF'
-import json, os, sys
-toplevel=os.environ.get("ZOS_TOPLEVEL","")
-sandbox_filter=os.environ.get("ZOS_SANDBOX_NAME","")
-explicit=os.environ.get("ZOS_HERE_EXPLICIT","0")=="1"
-sync_json=os.environ.get("ZOS_SYNC_JSON","")
-data=json.loads(sync_json) if sync_json else {}
-# Actually read from stdin fallback handled outside; we get sync_json via env if needed
-# This block is not used; real logic below via file
-PYEOF
-)
     # Real resolution: write json to temp and run python
     _tmp_json=$(mktemp)
     printf '%s' "$_sync_json" > "$_tmp_json"
