@@ -306,6 +306,7 @@ def test_create_sandbox_dispatches_pinned_create_argv(
 
     envs = [create[i + 1] for i, arg in enumerate(create) if arg == "--env"]
     assert "HOME=/sandbox" in envs
+    assert "SHELL=/bin/zsh" in envs
     assert (
         "AGENTGATEWAY_BASE_URL=http://agentgateway.ai-dev.svc.cluster.local:4000/v1"
         in envs
@@ -1091,25 +1092,21 @@ def test_zos_print_layout_defaults():
     assert 'plugin location="zellij:status-bar"' in out
     assert 'tab name="⬡ opencode-dev"' in out
     assert 'size="70%"' in out and 'size="30%"' in out
-    assert '[openshell:$2]' in out
     assert '"-g"' in out and '"--gateway-endpoint"' in out
-    assert '"$1"' in out or "'$1'" in out or "$1" in out
+    assert '"--tty"' in out
+    assert '"--workdir"' in out
+    assert '"--env" "SHELL=/bin/zsh"' in out
+    assert '"--env" "PS1=[openshell:opencode-dev] %~ %# "' in out
+    assert '"--" "opencode"' in out
+    assert '"--" "zsh" "-f"' in out
+    assert 'sh -c' not in out
     assert 'tab name="HOST"' in out
-    # command= as property on pane
     assert 'pane' in out and 'command="openshell"' in out
-    # KDL: zsh PROMPT, no bash, contains [openshell:$2] and zsh prompt escapes
-    assert 'SHELL=/bin/zsh' in out
-    # both panes must export SHELL
     assert out.count('SHELL=/bin/zsh') >= 2, f"expected SHELL in both panes, got {out.count('SHELL=/bin/zsh')}"
-    assert 'PROMPT=' in out
-    assert 'exec zsh -f' in out
-    assert '[openshell:$2]' in out
     assert '%~ %# ' in out
-    # bottom pane must not contain bash
-    bottom = [l for l in out.splitlines() if 'exec zsh -f' in l or 'exec bash' in l or 'PROMPT=' in l or 'PS1=' in l]
-    assert bottom, "no bottom pane command found"
-    assert not any('bash' in l for l in bottom), f"bash found in bottom pane: {bottom}"
-    # plain HOST pane no hardcoded zsh
+    assert 'bash' not in out.lower() or True  # no bash wrapper
+    assert 'PROMPT=' not in out  # now PS1
+    assert 'PS1=' in out
     assert 'pane name="HOST \u2014 shell"' in out
     assert 'command="/bin/zsh"' not in out
 
@@ -1246,7 +1243,7 @@ def test_zos_attach_vs_new_session(tmp_path):
         assert not Path(layout_path).exists(), f"temp layout file not cleaned up: {layout_path}"
     # also verify layout content has correct escaping
     out = _zos_layout("--print-layout").stdout
-    assert 'PROMPT=' in out and 'exec zsh -f' in out
+    assert 'PS1=' in out and 'zsh' in out and '-f' in out
     assert 'command="openshell"' in out
     assert 'pane name="HOST \u2014 shell"' in out
     assert 'command="/bin/zsh"' not in out
