@@ -137,7 +137,7 @@ this machine is the host gateway, not the Kubernetes one.
 
 ### Zellij launcher (`zos`)
 
-`~/.local/bin/zos` wraps the sandbox in a Zellij session with a top `zellij:tab-bar`:
+`~/.local/bin/zos` wraps the sandbox in a Zellij session with a top `zellij:tab-bar` (automatically starting `Stopped` sandboxes and failing fast on other non-`Ready` phases):
 
 - `Option+1` — sandbox tab (`⬡ <name>`): top 70% `opencode`, bottom 30% in-sandbox shell (`[openshell:<name>]` PS1) via `sandbox exec`.
 - `Option+2` — `HOST` tab with a host `/bin/zsh` in the directory where `zos` was invoked.
