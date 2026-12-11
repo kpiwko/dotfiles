@@ -115,9 +115,45 @@ fi
 command -v "$OPENSHELL_BIN" >/dev/null 2>&1 || fail "openshell not found: $OPENSHELL_BIN (set OPENSHELL_BIN or install openshell)"
 command -v "$ZELLIJ_BIN" >/dev/null 2>&1 || fail "zellij not found: $ZELLIJ_BIN (set ZELLIJ_BIN or install zellij)"
 
-# sandbox existence
-if ! "$OPENSHELL_BIN" -g "$GATEWAY_NAME" --gateway-endpoint "$GATEWAY_ENDPOINT" sandbox get "$SANDBOX_NAME" >/dev/null 2>&1; then
+# sandbox existence + phase handling
+_sandbox_out=$("$OPENSHELL_BIN" -g "$GATEWAY_NAME" --gateway-endpoint "$GATEWAY_ENDPOINT" sandbox get "$SANDBOX_NAME" 2>&1) || {
     echo "zos: error: sandbox '$SANDBOX_NAME' not found (create it with: create-sandbox.sh --name \"$SANDBOX_NAME\")" >&2
+    exit 1
+}
+_sandbox_phase=$(printf '%s\n' "$_sandbox_out" | sed -n 's/^[[:space:]]*Phase:[[:space:]]*//p' | head -n1 | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+if [[ "$_sandbox_phase" == "Ready" ]]; then
+    : # proceed
+elif [[ "$_sandbox_phase" == "Stopped" || "$_sandbox_phase" == "Suspended" ]]; then
+    echo "zos: starting stopped sandbox '$SANDBOX_NAME'..." >&2
+    if ! "$OPENSHELL_BIN" -g "$GATEWAY_NAME" --gateway-endpoint "$GATEWAY_ENDPOINT" sandbox start "$SANDBOX_NAME" 2>&1; then
+        echo "zos: error: failed to start sandbox '$SANDBOX_NAME'" >&2
+        exit 1
+    fi
+    _timeout=${ZOS_START_TIMEOUT:-60}
+    _elapsed=0
+    while true; do
+        sleep 1
+        _elapsed=$((_elapsed + 1))
+        _recheck=$("$OPENSHELL_BIN" -g "$GATEWAY_NAME" --gateway-endpoint "$GATEWAY_ENDPOINT" sandbox get "$SANDBOX_NAME" 2>&1) || true
+        _recheck_phase=$(printf '%s\n' "$_recheck" | sed -n 's/^[[:space:]]*Phase:[[:space:]]*//p' | head -n1 | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+        if [[ "$_recheck_phase" == "Ready" ]]; then
+            break
+        fi
+        if [[ $_elapsed -ge $_timeout ]]; then
+            echo "zos: error: sandbox '$SANDBOX_NAME' did not become ready in ${_timeout}s (phase: ${_recheck_phase:-unknown})" >&2
+            exit 1
+        fi
+        if [[ -n "$_recheck_phase" && "$_recheck_phase" != "Stopped" && "$_recheck_phase" != "Suspended" && "$_recheck_phase" != "Provisioning" && "$_recheck_phase" != "Starting" && "$_recheck_phase" != "Pending" ]]; then
+            echo "zos: error: sandbox '$SANDBOX_NAME' is not ready (phase: $_recheck_phase)" >&2
+            exit 1
+        fi
+    done
+else
+    if [[ -z "$_sandbox_phase" ]]; then
+        echo "zos: error: sandbox '$SANDBOX_NAME' is not ready (phase: unknown)" >&2
+    else
+        echo "zos: error: sandbox '$SANDBOX_NAME' is not ready (phase: $_sandbox_phase)" >&2
+    fi
     exit 1
 fi
 

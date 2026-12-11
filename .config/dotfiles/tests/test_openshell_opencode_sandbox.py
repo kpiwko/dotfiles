@@ -1130,6 +1130,39 @@ def test_zos_refuses_nested():
     assert r2.returncode != 0
     assert "Zellij" in r2.stderr or "zellij" in r2.stderr.lower()
 
+def _zos_fake_openshell_phase(tmp_path, phase="Ready", fail_start=False):
+    """Fake openshell that emits realistic 0.1.8 `sandbox get` output with Phase."""
+    fake = tmp_path / "openshell"
+    state = tmp_path / "phase_state"
+    state.write_text(phase)
+    start_log = tmp_path / "start_calls"
+    start_log.write_text("")
+    get_log = tmp_path / "get_calls"
+    get_log.write_text("")
+    fake.write_text(
+        "#!/bin/sh\n"
+        "set -u\n"
+        "# record all args\n"
+        "{\n    printf 'BEGIN\\n'; for a in \"$@\"; do printf 'ARG %s\\n' \"$a\"; done; printf 'END\\n';\n"
+        f"}} >> \"{tmp_path}/openshell-argv.log\"\n"
+        "while [ $# -ge 2 ] && { [ \"$1\" = \"-g\" ] || [ \"$1\" = \"--gateway-endpoint\" ]; }; do shift 2; done\n"
+        "if [ \"${1:-}\" = \"sandbox\" ] && [ \"${2:-}\" = \"get\" ]; then\n"
+        f"  echo \"x\" >> \"{get_log}\"\n"
+        "  if [ -f \"" + str(tmp_path) + "/get_fail\" ]; then exit 1; fi\n"
+        "  CUR=$(cat \"" + str(state) + "\")\n"
+        "  printf 'Sandbox:\\n\\n  Id: fake\\n  Name: %s\\n  Phase: %s\\n' \"${3:-mysandbox}\" \"$CUR\"\n"
+        "  exit 0\n"
+        "fi\n"
+        "if [ \"${1:-}\" = \"sandbox\" ] && [ \"${2:-}\" = \"start\" ]; then\n"
+        f"  echo \"start\" >> \"{start_log}\"\n"
+        + ("  exit 1\n" if fail_start else "  echo Ready > \"" + str(state) + "\"\n  exit 0\n")
+        + "fi\n"
+        "exit 0\n"
+    )
+    fake.chmod(0o755)
+    (tmp_path / "openshell-argv.log").touch()
+    return fake
+
 def test_zos_fails_when_sandbox_missing(tmp_path):
     fake_os = tmp_path / "openshell"
     fake_os.write_text("#!/bin/sh\nexit 1\n"); fake_os.chmod(0o755)
@@ -1139,10 +1172,50 @@ def test_zos_fails_when_sandbox_missing(tmp_path):
     assert r.returncode != 0
     assert "create-sandbox" in r.stderr.lower() or "not found" in r.stderr.lower()
 
+def test_zos_ready_does_not_start(tmp_path):
+    fake_os = _zos_fake_openshell_phase(tmp_path, phase="Ready")
+    log = tmp_path / "zellij.log"
+    fake_z = tmp_path / "zellij"
+    fake_z.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\nif echo \"$@\" | grep -q list-sessions; then exit 0; fi\nexit 0\n"); fake_z.chmod(0o755)
+    r = _zos_layout(env={"OPENSHELL_BIN": str(fake_os), "ZELLIJ_BIN": str(fake_z), "ZELLIJ": "", "ZOS_START_TIMEOUT": "2"})
+    assert r.returncode == 0, r.stderr
+    assert "start" not in (tmp_path / "start_calls").read_text()
+    assert "--new-session-with-layout" in log.read_text() or "attach" in log.read_text()
+
+def test_zos_stopped_auto_starts(tmp_path):
+    fake_os = _zos_fake_openshell_phase(tmp_path, phase="Stopped")
+    log = tmp_path / "zellij.log"
+    fake_z = tmp_path / "zellij"
+    fake_z.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\nif echo \"$@\" | grep -q list-sessions; then exit 0; fi\nexit 0\n"); fake_z.chmod(0o755)
+    r = _zos_layout(env={"OPENSHELL_BIN": str(fake_os), "ZELLIJ_BIN": str(fake_z), "ZELLIJ": "", "ZOS_START_TIMEOUT": "5"})
+    assert r.returncode == 0, r.stderr
+    assert "starting stopped sandbox" in r.stderr.lower()
+    calls = (tmp_path / "openshell-argv.log").read_text()
+    assert "sandbox\" \"start\"" in calls or "ARG sandbox\nARG start" in calls
+    assert "-g" in calls and "--gateway-endpoint" in calls
+
+def test_zos_stopped_start_fails(tmp_path):
+    fake_os = _zos_fake_openshell_phase(tmp_path, phase="Stopped", fail_start=True)
+    fake_z = tmp_path / "zellij"
+    fake_z.write_text("#!/bin/sh\nif echo \"$@\" | grep -q list-sessions; then exit 0; fi\nexit 0\n"); fake_z.chmod(0o755)
+    r = _zos_layout(env={"OPENSHELL_BIN": str(fake_os), "ZELLIJ_BIN": str(fake_z), "ZELLIJ": "", "ZOS_START_TIMEOUT": "2"})
+    assert r.returncode != 0
+    assert "start" in (tmp_path / "start_calls").read_text()
+
+def test_zos_failed_phase_fails_fast(tmp_path):
+    fake_os = _zos_fake_openshell_phase(tmp_path, phase="Failed")
+    log = tmp_path / "zellij.log"
+    fake_z = tmp_path / "zellij"
+    fake_z.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\nif echo \"$@\" | grep -q list-sessions; then exit 0; fi\nexit 0\n"); fake_z.chmod(0o755)
+    r = _zos_layout(env={"OPENSHELL_BIN": str(fake_os), "ZELLIJ_BIN": str(fake_z), "ZELLIJ": "", "ZOS_START_TIMEOUT": "2"})
+    assert r.returncode != 0
+    assert "Failed" in r.stderr or "failed" in r.stderr.lower()
+    assert "phase" in r.stderr.lower()
+    assert (tmp_path / "start_calls").read_text() == ""
+
 def test_zos_attach_vs_new_session(tmp_path):
     # session exists -> attach
-    fake_os = tmp_path / "openshell"
-    fake_os.write_text("#!/bin/sh\nexit 0\n"); fake_os.chmod(0o755)
+    fake_os = _zos_fake_openshell_phase(tmp_path, phase="Ready")
     log = tmp_path / "zellij.log"
     fake_z = tmp_path / "zellij"
     fake_z.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\nif echo \"$@\" | grep -q list-sessions; then echo \"openshell-opencode-dev\"; exit 0; fi\nexit 0\n"); fake_z.chmod(0o755)
@@ -1168,8 +1241,7 @@ def test_zos_attach_vs_new_session(tmp_path):
 
 def test_zos_mktemp_portable_and_cleanup(tmp_path):
     """Regression: layout path ends in .kdl without literal XXXXXX, twice in a row, cleaned up."""
-    fake_os = tmp_path / "openshell"
-    fake_os.write_text("#!/bin/sh\nexit 0\n"); fake_os.chmod(0o755)
+    fake_os = _zos_fake_openshell_phase(tmp_path, phase="Ready")
     captured = tmp_path / "captured"
     fake_z = tmp_path / "zellij"
     fake_z.write_text(
