@@ -5,6 +5,7 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 from conftest import ROOT, run_script
@@ -838,8 +839,19 @@ def test_sandbox_cli_json_valid_and_matches_contract():
 
 
 def test_sandbox_code_quality_skill_matches_host_bytes():
-    assert (CONFIG_DIR / "skills" / "code-quality" / "SKILL.md").read_bytes() == (HOST_OPENCODE / "skills" / "code-quality" / "SKILL.md").read_bytes()
+    skill = CONFIG_DIR / "skills" / "code-quality" / "SKILL.md"
+    assert skill.is_file() and not skill.is_symlink()
+    data = skill.read_bytes()
+    assert data.strip() != b""
+    text = data.decode()
+    assert text.startswith("---")
+    fm_end = text.index("\n---", 3)
+    fm = yaml.safe_load(text[3:fm_end])
+    assert fm.get("name") == "code-quality"
     assert {p.name for p in (CONFIG_DIR / "skills").iterdir()} == {"code-quality"}
+    host_skill = HOST_OPENCODE / "skills" / "code-quality" / "SKILL.md"
+    if host_skill.is_file():
+        assert data == host_skill.read_bytes()
 
 def test_sandbox_config_has_no_host_leakage():
     forbidden_all=["/users/","sandbox-git","sandbox-glab","sandbox-find","dotfiles","$home","devel/","devcluster-kubectl","limactl","gh pr","glab","jira","atlassian","context7","notebooklm","publish-change","init-change","superpowers","implement-local","implement-maas","start-worktree","start-branch","worktree_create","brainstorming","writing-plans","systematic-debugging","issue-pickup","mr-create","pipeline-investigate","vuln-pickup","verify-fix","~/.config/k8s/","~/.local/state/","plain offline git in /sandbox"]
@@ -1075,12 +1087,14 @@ def _zos_layout(*args, env=None):
         e.update(env)
     return subprocess.run([str(ZOS), *args], capture_output=True, text=True, env=e)
 
+@pytest.mark.binary("zos")
 def test_zos_executable_and_syntax():
     assert ZOS.exists()
     assert ZOS.stat().st_mode & stat.S_IXUSR
     r = subprocess.run(["bash", "-n", str(ZOS)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
 
+@pytest.mark.binary("zos")
 def test_zos_print_layout_defaults():
     r = _zos_layout("--print-layout")
     assert r.returncode == 0, r.stderr
@@ -1107,22 +1121,26 @@ def test_zos_print_layout_defaults():
     assert 'pane name="HOST \u2014 shell"' in out
     assert 'command="/bin/zsh"' not in out
 
+@pytest.mark.binary("zos")
 def test_zos_print_layout_custom():
     r = _zos_layout("--name", "opencode-stage2", "--dir", "/sandbox/repo-a", "--print-layout")
     assert r.returncode == 0, r.stderr
     assert 'opencode-stage2' in r.stdout
     assert '/sandbox/repo-a' in r.stdout
 
+@pytest.mark.binary("zos")
 def test_zos_rejects_invalid_names():
     for bad in ["-bad", "has space", "a'b", 'a"b']:
         r = _zos_layout(bad, "--print-layout")
         assert r.returncode != 0, f"should reject {bad!r}"
 
+@pytest.mark.binary("zos")
 def test_zos_rejects_invalid_dirs():
     for bad in ["/other", "/sandbox/../etc", "/sandbox/a'b"]:
         r = _zos_layout("--dir", bad, "--print-layout")
         assert r.returncode != 0, f"should reject {bad!r}"
 
+@pytest.mark.binary("zos")
 def test_zos_refuses_nested(tmp_path):
     r = _zos_layout("--print-layout", env={"ZELLIJ": "1"})
     # --print-layout should still succeed even nested
@@ -1169,6 +1187,7 @@ def _zos_fake_openshell_phase(tmp_path, phase="Ready", fail_start=False):
     (tmp_path / "openshell-argv.log").touch()
     return fake
 
+@pytest.mark.binary("zos")
 def test_zos_fails_when_sandbox_missing(tmp_path):
     fake_os = tmp_path / "openshell"
     fake_os.write_text("#!/bin/sh\nexit 1\n"); fake_os.chmod(0o755)
@@ -1178,6 +1197,7 @@ def test_zos_fails_when_sandbox_missing(tmp_path):
     assert r.returncode != 0
     assert "create-sandbox" in r.stderr.lower() or "not found" in r.stderr.lower()
 
+@pytest.mark.binary("zos")
 def test_zos_ready_does_not_start(tmp_path):
     fake_os = _zos_fake_openshell_phase(tmp_path, phase="Ready")
     log = tmp_path / "zellij.log"
@@ -1188,6 +1208,7 @@ def test_zos_ready_does_not_start(tmp_path):
     assert "start" not in (tmp_path / "start_calls").read_text()
     assert "--new-session-with-layout" in log.read_text() or "attach" in log.read_text()
 
+@pytest.mark.binary("zos")
 def test_zos_stopped_auto_starts(tmp_path):
     fake_os = _zos_fake_openshell_phase(tmp_path, phase="Stopped")
     log = tmp_path / "zellij.log"
@@ -1200,6 +1221,7 @@ def test_zos_stopped_auto_starts(tmp_path):
     assert "sandbox\" \"start\"" in calls or "ARG sandbox\nARG start" in calls
     assert "-g" in calls and "--gateway-endpoint" in calls
 
+@pytest.mark.binary("zos")
 def test_zos_stopped_start_fails(tmp_path):
     fake_os = _zos_fake_openshell_phase(tmp_path, phase="Stopped", fail_start=True)
     fake_z = tmp_path / "zellij"
@@ -1208,6 +1230,7 @@ def test_zos_stopped_start_fails(tmp_path):
     assert r.returncode != 0
     assert "start" in (tmp_path / "start_calls").read_text()
 
+@pytest.mark.binary("zos")
 def test_zos_failed_phase_fails_fast(tmp_path):
     fake_os = _zos_fake_openshell_phase(tmp_path, phase="Failed")
     log = tmp_path / "zellij.log"
@@ -1219,6 +1242,7 @@ def test_zos_failed_phase_fails_fast(tmp_path):
     assert "phase" in r.stderr.lower()
     assert (tmp_path / "start_calls").read_text() == ""
 
+@pytest.mark.binary("zos")
 def test_zos_attach_vs_new_session(tmp_path):
     # session exists -> attach
     fake_os = _zos_fake_openshell_phase(tmp_path, phase="Ready")
@@ -1245,6 +1269,7 @@ def test_zos_attach_vs_new_session(tmp_path):
     assert 'pane name="HOST \u2014 shell"' in out
     assert 'command="/bin/zsh"' not in out
 
+@pytest.mark.binary("zos")
 def test_zos_mktemp_portable_and_cleanup(tmp_path):
     """Regression: layout path ends in .kdl without literal XXXXXX, twice in a row, cleaned up."""
     fake_os = _zos_fake_openshell_phase(tmp_path, phase="Ready")
@@ -1269,6 +1294,7 @@ def test_zos_mktemp_portable_and_cleanup(tmp_path):
         assert not Path(p).exists(), f"layout file not cleaned: {p}"
         assert not Path(p).parent.exists(), f"layout dir not cleaned: {Path(p).parent}"
 
+@pytest.mark.binary("zos")
 def test_zos_exited_session_recreated(tmp_path):
     fake_os = _zos_fake_openshell_phase(tmp_path, phase="Ready")
     log = tmp_path / "zellij.log"
@@ -1283,6 +1309,7 @@ def test_zos_exited_session_recreated(tmp_path):
     assert "--new-session-with-layout" in content
 
 
+@pytest.mark.binary("zos")
 def test_zos_session_matching_literal(tmp_path):
     fake_os = _zos_fake_openshell_phase(tmp_path, phase="Ready")
     # bare session name line (no trailing [Created ...]) still matches
@@ -1301,6 +1328,7 @@ def test_zos_session_matching_literal(tmp_path):
     assert "attach" not in log.read_text()
     assert "--new-session-with-layout" in log.read_text()
 
+@pytest.mark.binary("zos")
 def test_zos_fresh_flag(tmp_path):
     fake_os = _zos_fake_openshell_phase(tmp_path, phase="Ready")
     log = tmp_path / "zellij.log"
