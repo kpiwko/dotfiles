@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+"""Host↔sandbox git bundle sync CLI."""
+from __future__ import annotations
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+# --- validators ---
+def validate_sandbox_name(name: str) -> str:
+    if not name or not re.match(r'^[A-Za-z0-9][A-Za-z0-9._-]*$', name):
+        raise ValueError(f"invalid sandbox name: {name!r}")
+    if any(c in name for c in ("'", '"', '\n', '\r', '\x00', '/', '\\')):
+        raise ValueError(f"invalid sandbox name: {name!r}")
+    return name
+
+def validate_slot(slot: str) -> str:
+    if not slot or slot.startswith("-") or slot.startswith("/") or slot.endswith("/"):
+        raise ValueError(f"invalid slot: {slot!r}")
+    if any(c in slot for c in ("'", '"', '\n', '\r', '\x00', '\\')):
+        raise ValueError(f"invalid slot: {slot!r}")
+    for seg in slot.split("/"):
+        if not seg or seg in (".", "..") or seg.startswith("-"):
+            raise ValueError(f"invalid slot segment: {seg!r} in {slot!r}")
+        if not re.match(r'^[A-Za-z0-9][A-Za-z0-9._-]*$', seg):
+            raise ValueError(f"invalid slot segment: {seg!r}")
+    return slot
+
+def validate_branch_name(name: str) -> bool:
+    return bool(name and not name.startswith("-") and re.match(r'^[A-Za-z0-9._/\-]+$', name))
+
+def validate_gateway_arg(value: str, label: str) -> str:
+    if not value or value.startswith("-"):
+        raise ValueError(f"invalid {label}: {value!r}")
+    return value
+
+def is_protected(branch: str, default: str | None = None) -> bool:
+    protected = {"main","master","trunk","develop","development","stable","production","prod","release","hotfix"}
+    if branch in protected:
+        return True
+    if branch.startswith("release/") or branch.startswith("hotfix/"):
+        return True
+    if default and branch == default:
+        return True
+    return False
+
+def slugify_safe(value: str) -> str:
+    return re.sub(r'[^A-Za-z0-9._-]', '-', value).strip("-") or "x"
+
+# --- host repo ---
+@dataclass
+class HostRepoInfo:
+    worktree_root: Path
+    primary_repo_root: Path
+    git_common_dir: Path
+    branch: str
+    head_oid: str
+    default_branch: str | None
+
+def resolve_host_repo(path: Path) -> HostRepoInfo:
+    path = path.resolve()
+    home = Path.home().resolve()
+    # refuse $HOME and ~/.dotfiles
+    if path == home or path == (home / ".dotfiles").resolve():
+        print(f"error: refusing {path}: host worktree must be a standalone clone under ~/devel/ per ADR 0001 (see standalone clone under ~/devel/)", file=sys.stderr)
+        sys.exit(2)
+    # also refuse if inside $HOME/.dotfiles bare repo detection: check if git rev-parse shows dotfiles
+    try:
+        r = subprocess.run(["git", "-C", str(path), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+        toplevel = Path(r.stdout.strip()).resolve() if r.returncode == 0 else path
+        if toplevel == home:
+            print(f"error: refusing {path}: host worktree must be a standalone clone under ~/devel/ per ADR 0001", file=sys.stderr)
+            sys.exit(2)
+    except Exception:
+        pass
+    # get git info
+    def _run(*a):
+        return subprocess.run(a, capture_output=True, text=True)
+    r = _run("git", "-C", str(path), "rev-parse", "--show-toplevel")
+    if r.returncode != 0:
+        print(f"error: not a git repository: {path}", file=sys.stderr)
+        sys.exit(2)
+    worktree_root = Path(r.stdout.strip())
+    r2 = _run("git", "-C", str(path), "rev-parse", "--git-common-dir")
+    git_common = Path(r2.stdout.strip()) if r2.returncode == 0 else worktree_root / ".git"
+    if not git_common.is_absolute():
+        git_common = (worktree_root / git_common).resolve()
+    r3 = _run("git", "-C", str(path), "rev-parse", "--abbrev-ref", "HEAD")
+    branch = r3.stdout.strip()
+    r4 = _run("git", "-C", str(path), "rev-parse", "HEAD")
+    head_oid = r4.stdout.strip() if r4.returncode == 0 else ""
+    # default branch
+    default = None
+    r5 = _run("git", "-C", str(path), "symbolic-ref", "refs/remotes/origin/HEAD")
+    if r5.returncode == 0:
+        default = r5.stdout.strip().split("/")[-1]
+    else:
+        for cand in ("main", "master"):
+            rr = _run("git", "-C", str(path), "rev-parse", "--verify", f"refs/remotes/origin/{cand}")
+            if rr.returncode == 0:
+                default = cand
+                break
+    # primary repo: git common dir parent if worktree else itself
+    primary = worktree_root
+    # if common dir is not .git inside worktree, primary is parent of common
+    # heuristic: if git_common has file commondir, primary is different
+    commondir_file = worktree_root / ".git" / "commondir"
+    if commondir_file.is_file():
+        # linked worktree: common is elsewhere
+        primary = git_common.parent if git_common.name == ".git" else git_common
+        # try to get primary via worktree list
+        rw = _run("git", "-C", str(path), "worktree", "list", "--porcelain")
+        if rw.returncode == 0:
+            for line in rw.stdout.splitlines():
+                if line.startswith("worktree "):
+                    p = Path(line.split(" ", 1)[1])
+                    if p != worktree_root:
+                        # first different is likely primary
+                        pass
+    return HostRepoInfo(worktree_root=worktree_root, primary_repo_root=primary, git_common_dir=git_common, branch=branch, head_oid=head_oid, default_branch=default)
+
+def compute_default_slot(primary_repo_root: Path) -> str:
+    p = primary_repo_root.resolve()
+    home = Path.home().resolve()
+    devel = home / "devel"
+    try:
+        rel = p.relative_to(devel)
+        return rel.as_posix()
+    except ValueError:
+        return p.name
+
+# --- StateStore ---
+class StateStore:
+    def __init__(self, state_dir: Path):
+        self.state_dir = Path(state_dir)
+        self.sandboxes_dir = self.state_dir / "sandboxes"
+
+    def _path(self, sandbox: str) -> Path:
+        return self.sandboxes_dir / f"{sandbox}.json"
+
+    def load(self, sandbox: str) -> dict:
+        p = self._path(sandbox)
+        if not p.is_file():
+            return {"schema_version": 1, "sandbox": sandbox, "gateway_name": "", "gateway_endpoint": "", "repos": {}}
+        return json.loads(p.read_text())
+
+    def save(self, sandbox: str, data: dict) -> None:
+        self.sandboxes_dir.mkdir(parents=True, exist_ok=True)
+        p = self._path(sandbox)
+        fd, tmp = tempfile.mkstemp(dir=str(self.sandboxes_dir))
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, 'w') as f:
+                json.dump(data, f, indent=2)
+                f.write("\n")
+            os.replace(tmp, p)
+            os.chmod(p, 0o600)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    def list_all(self, sandbox: str | None = None) -> list[dict]:
+        if sandbox is not None:
+            d = self.load(sandbox)
+            repos = d.get("repos", {})
+            if not repos:
+                return []
+            return [{"sandbox": sandbox, **{"slot": k, **v}} for k, v in repos.items()]
+        if not self.sandboxes_dir.is_dir():
+            return []
+        out = []
+        for f in self.sandboxes_dir.glob("*.json"):
+            try:
+                data = json.loads(f.read_text())
+                sname = data.get("sandbox") or f.stem
+                for slot, info in data.get("repos", {}).items():
+                    out.append({"sandbox": sname, "slot": slot, **info})
+            except Exception:
+                continue
+        return out
+
+    def find_entry(self, sandbox: str, *, host_worktree: Path | None = None, slot: str | None = None):
+        data = self.load(sandbox)
+        repos = data.get("repos", {})
+        if slot is not None:
+            if slot in repos:
+                return (slot, repos[slot])
+            return None
+        if host_worktree is not None:
+            hw = str(host_worktree.resolve())
+            for k, v in repos.items():
+                if v.get("host_worktree") == hw:
+                    return (k, v)
+        return None
+
+# --- OpenShellClient ---
+class OpenShellClient:
+    def __init__(self, binary: str, gateway_name: str, gateway_endpoint: str):
+        self.binary = binary
+        self.gateway_name = gateway_name
+        self.gateway_endpoint = gateway_endpoint
+
+    def _base(self) -> list[str]:
+        return [self.binary, "-g", self.gateway_name, "--gateway-endpoint", self.gateway_endpoint]
+
+    def _run(self, args: list[str], **kw) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(self._base() + args, capture_output=True, text=True, **kw)
+
+    def get_phase(self, sandbox: str) -> str | None:
+        r = self._run(["sandbox", "get", sandbox])
+        if r.returncode != 0:
+            return None
+        m = re.search(r'Phase:\s*(\S+)', r.stdout)
+        return m.group(1) if m else None
+
+    def ensure_ready(self, sandbox: str, *, auto_start: bool = True, timeout: int = 60) -> str:
+        phase = self.get_phase(sandbox)
+        if phase == "Ready":
+            return phase
+        if phase in ("Stopped", "Suspended"):
+            if not auto_start:
+                print(f"error: sandbox {sandbox} is {phase} (use --no-start to report, or allow auto-start)", file=sys.stderr)
+                sys.exit(1)
+            self._run(["sandbox", "start", sandbox])
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                p = self.get_phase(sandbox)
+                if p == "Ready":
+                    return p
+                if p == "Failed":
+                    print(f"error: sandbox {sandbox} is Failed", file=sys.stderr)
+                    sys.exit(1)
+                time.sleep(1)
+            print(f"error: sandbox {sandbox} did not become Ready within {timeout}s", file=sys.stderr)
+            sys.exit(1)
+        if phase == "Failed":
+            print(f"error: sandbox {sandbox} is Failed", file=sys.stderr)
+            sys.exit(1)
+        if phase is None:
+            print(f"error: sandbox {sandbox} not found", file=sys.stderr)
+            sys.exit(1)
+        return phase
+
+    def exec(self, sandbox: str, argv: list[str], *, workdir: str | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
+        a = ["sandbox", "exec", "-n", sandbox, "--"] + argv
+        # workdir not used in exec directly; caller can prefix with sh -c cd
+        return self._run(a, check=False)
+
+    def upload_file(self, sandbox: str, local_path: Path, remote_path: str) -> None:
+        r = self._run(["sandbox", "upload", sandbox, str(local_path), remote_path, "--no-git-ignore"])
+        if r.returncode != 0:
+            print(r.stderr, file=sys.stderr)
+            sys.exit(r.returncode)
+
+    def download_file(self, sandbox: str, remote_path: str, local_dest_dir: Path) -> Path:
+        # Verified CLI: openshell sandbox download <NAME> <SANDBOX_PATH> [DEST]
+        # DEST defaults to "." ; when DEST is a directory, file lands inside it.
+        local_dest_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(local_dest_dir, 0o700)
+        r = self._run(["sandbox", "download", sandbox, remote_path, str(local_dest_dir)])
+        if r.returncode != 0:
+            print(r.stderr, file=sys.stderr)
+            sys.exit(r.returncode)
+        # find single file
+        files = [p for p in local_dest_dir.iterdir() if p.is_file()]
+        if len(files) == 1:
+            return files[0]
+        # maybe DEST was treated as file path
+        if local_dest_dir.is_file():
+            return local_dest_dir
+        # fallback: most recent
+        if files:
+            return max(files, key=lambda p: p.stat().st_mtime)
+        return local_dest_dir
+
+    def free_space_kb(self, sandbox: str, remote_dir: str) -> int:
+        r = self._run(["sandbox", "exec", "-n", sandbox, "--", "sh", "-c", f"df -Pk {remote_dir} | tail -1 | awk '{{print $4}}'"])
+        try:
+            return int(r.stdout.strip().split()[-1])
+        except Exception:
+            return 9999999
+
+# --- CLI ---
+def build_parser():
+    p = argparse.ArgumentParser(prog="sandbox-sync")
+    p.add_argument("-g", "--gateway-name", default=os.environ.get("OPENSHELL_GATEWAY_NAME", "devcluster-k8s"))
+    p.add_argument("--gateway-endpoint", default=os.environ.get("OPENSHELL_GATEWAY_ENDPOINT", "https://127.0.0.1:17910"))
+    sub = p.add_subparsers(dest="cmd")
+    # list
+    lp = sub.add_parser("list", help="list synced repos")
+    lp.add_argument("sandbox", nargs="?", default=None)
+    lp.add_argument("--json", action="store_true", dest="json_out")
+    # stubs
+    for name in ("push", "pull", "status", "rm"):
+        sp = sub.add_parser(name)
+        sp.add_argument("sandbox", nargs="?", default=None)
+        sp.add_argument("--path", default=None)
+        sp.add_argument("--dest", default=None)
+        sp.add_argument("--json", action="store_true", dest="json_out")
+        sp.add_argument("--no-start", action="store_true")
+        sp.add_argument("--allow-dirty", action="store_true")
+        sp.add_argument("--allow-sandbox-dirty", action="store_true")
+        sp.add_argument("--allow-submodules", action="store_true")
+        sp.add_argument("--all", action="store_true")
+        sp.add_argument("--keep-remote", action="store_true")
+        sp.add_argument("--force", action="store_true")
+        sp.add_argument("--update", action="store_true")
+        sp.add_argument("--force-reset", action="store_true")
+        sp.add_argument("--base", default=None)
+        sp.add_argument("--gateway-name", default=None)
+        sp.add_argument("--gateway-endpoint", default=None)
+    return p
+
+def cmd_list(args, state_dir: Path):
+    store = StateStore(state_dir)
+    entries = store.list_all(args.sandbox)
+    if args.json_out:
+        print(json.dumps(entries, indent=2))
+        return 0
+    if not entries:
+        print("(no synced repositories)")
+        return 0
+    # table
+    headers = ["SANDBOX", "SLOT", "BRANCH", "HOST_WORKTREE"]
+    rows = [[e.get("sandbox",""), e.get("slot",""), e.get("branch",""), e.get("host_worktree","")] for e in entries]
+    widths = [max(len(h), max((len(r[i]) for r in rows), default=0)) for i, h in enumerate(headers)]
+    print("  ".join(h.ljust(widths[i]) for i, h in enumerate(headers)))
+    for r in rows:
+        print("  ".join(r[i].ljust(widths[i]) for i in range(len(headers))))
+    return 0
+
+def main():
+    parser = build_parser()
+    args = parser.parse_args()
+    state_dir = Path(os.environ.get("SANDBOX_SYNC_STATE_DIR", str(Path.home() / ".local" / "state" / "opencode" / "openshell")))
+    if not args.cmd or args.cmd == "list":
+        if not args.cmd:
+            parser.print_help()
+            return 0
+        return cmd_list(args, state_dir)
+    else:
+        print(f"sandbox-sync {args.cmd}: not yet implemented", file=sys.stderr)
+        return 1
+
+if __name__ == "__main__":
+    sys.exit(main())
