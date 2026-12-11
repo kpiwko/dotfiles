@@ -1098,6 +1098,9 @@ def test_zos_print_layout_defaults():
     # command= as property on pane
     assert 'pane' in out and 'command="openshell"' in out
     # KDL: zsh PROMPT, no bash, contains [openshell:$2] and zsh prompt escapes
+    assert 'SHELL=/bin/zsh' in out
+    # both panes must export SHELL
+    assert out.count('SHELL=/bin/zsh') >= 2, f"expected SHELL in both panes, got {out.count('SHELL=/bin/zsh')}"
     assert 'PROMPT=' in out
     assert 'exec zsh -f' in out
     assert '[openshell:$2]' in out
@@ -1227,7 +1230,7 @@ def test_zos_attach_vs_new_session(tmp_path):
     fake_os = _zos_fake_openshell_phase(tmp_path, phase="Ready")
     log = tmp_path / "zellij.log"
     fake_z = tmp_path / "zellij"
-    fake_z.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\nif echo \"$@\" | grep -q list-sessions; then echo \"openshell-opencode-dev\"; exit 0; fi\nexit 0\n"); fake_z.chmod(0o755)
+    fake_z.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\nif echo \"$@\" | grep -q list-sessions; then echo \"openshell-opencode-dev [Created 1m ago]\"; exit 0; fi\nexit 0\n"); fake_z.chmod(0o755)
     r = _zos_layout(env={"OPENSHELL_BIN": str(fake_os), "ZELLIJ_BIN": str(fake_z), "ZELLIJ": ""})
     assert r.returncode == 0
     assert "attach" in log.read_text()
@@ -1272,4 +1275,29 @@ def test_zos_mktemp_portable_and_cleanup(tmp_path):
         assert not Path(p).exists(), f"layout file not cleaned: {p}"
         assert not Path(p).parent.exists(), f"layout dir not cleaned: {Path(p).parent}"
 
+def test_zos_exited_session_recreated(tmp_path):
+    fake_os = _zos_fake_openshell_phase(tmp_path, phase="Ready")
+    log = tmp_path / "zellij.log"
+    fake_z = tmp_path / "zellij"
+    fake_z.write_text("#!/bin/sh\necho \"$@\" >> " + str(log) + "\nif echo \"$@\" | grep -q list-sessions; then echo \"openshell-opencode-stage2 [Created 5m ago] (EXITED - attach to resurrect)\"; exit 0; fi\nexit 0\n")
+    fake_z.chmod(0o755)
+    r = _zos_layout("--name", "opencode-stage2", env={"OPENSHELL_BIN": str(fake_os), "ZELLIJ_BIN": str(fake_z), "ZELLIJ": ""})
+    assert r.returncode == 0, r.stderr
+    content = log.read_text()
+    assert "delete-session" in content
+    assert "openshell-opencode-stage2" in content
+    assert "--new-session-with-layout" in content
+
+def test_zos_fresh_flag(tmp_path):
+    fake_os = _zos_fake_openshell_phase(tmp_path, phase="Ready")
+    log = tmp_path / "zellij.log"
+    fake_z = tmp_path / "zellij"
+    fake_z.write_text("#!/bin/sh\necho \"$@\" >> " + str(log) + "\nif echo \"$@\" | grep -q list-sessions; then echo \"openshell-opencode-dev [Created 1m ago]\"; exit 0; fi\nexit 0\n")
+    fake_z.chmod(0o755)
+    r = _zos_layout("--fresh", env={"OPENSHELL_BIN": str(fake_os), "ZELLIJ_BIN": str(fake_z), "ZELLIJ": ""})
+    assert r.returncode == 0, r.stderr
+    content = log.read_text()
+    assert "delete-session" in content
+    assert "--force" in content
+    assert "--new-session-with-layout" in content
 

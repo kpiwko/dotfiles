@@ -8,6 +8,7 @@ GATEWAY_ENDPOINT="${OPENSHELL_GATEWAY_ENDPOINT:-https://127.0.0.1:17910}"
 OPENSHELL_BIN="${OPENSHELL_BIN:-openshell}"
 ZELLIJ_BIN="${ZELLIJ_BIN:-zellij}"
 PRINT_LAYOUT=0
+FRESH=0
 
 usage() {
     cat >&2 <<EOF
@@ -24,6 +25,7 @@ while [[ $# -gt 0 ]]; do
         --dir) [[ $# -ge 2 ]] || { echo "zos: error: --dir requires an argument" >&2; usage; exit 2; }; SANDBOX_DIR="$2"; shift 2 ;;
         --gateway-name) [[ $# -ge 2 ]] || { echo "zos: error: --gateway-name requires an argument" >&2; usage; exit 2; }; GATEWAY_NAME="$2"; shift 2 ;;
         --gateway-endpoint) [[ $# -ge 2 ]] || { echo "zos: error: --gateway-endpoint requires an argument" >&2; usage; exit 2; }; GATEWAY_NAME_CHECK="$2"; if [[ "$GATEWAY_NAME_CHECK" == -* ]]; then echo "zos: error: --gateway-endpoint requires a non-dashed argument" >&2; usage; exit 2; fi; GATEWAY_ENDPOINT="$2"; shift 2 ;;
+        --fresh) FRESH=1; shift ;;
         --print-layout) PRINT_LAYOUT=1; shift ;;
         -h|--help) usage; exit 0 ;;
         --) shift; while [[ $# -gt 0 ]]; do POSITIONAL+=("$1"); shift; done; break ;;
@@ -86,10 +88,10 @@ layout {
     tab name="⬡ ${SANDBOX_NAME}" focus=true {
         pane split_direction="horizontal" {
             pane size="70%" name="OPENSHELL [${SANDBOX_NAME}] — opencode" command="${OPENSHELL_BIN}" {
-                args "-g" "${GATEWAY_NAME}" "--gateway-endpoint" "${GATEWAY_ENDPOINT}" "sandbox" "exec" "-n" "${SANDBOX_NAME}" "--" "sh" "-c" "cd \"\$1\" && exec opencode" "_" "${SANDBOX_DIR}"
+                args "-g" "${GATEWAY_NAME}" "--gateway-endpoint" "${GATEWAY_ENDPOINT}" "sandbox" "exec" "-n" "${SANDBOX_NAME}" "--" "sh" "-c" "cd \"\$1\" && export SHELL=/bin/zsh && exec opencode" "_" "${SANDBOX_DIR}"
             }
             pane size="30%" name="OPENSHELL [${SANDBOX_NAME}] — shell" command="${OPENSHELL_BIN}" {
-                args "-g" "${GATEWAY_NAME}" "--gateway-endpoint" "${GATEWAY_ENDPOINT}" "sandbox" "exec" "-n" "${SANDBOX_NAME}" "--" "sh" "-c" "cd \"\$1\" && export PROMPT=\"[openshell:\$2] %~ %# \" && exec zsh -f" "_" "${SANDBOX_DIR}" "${SANDBOX_NAME}"
+                args "-g" "${GATEWAY_NAME}" "--gateway-endpoint" "${GATEWAY_ENDPOINT}" "sandbox" "exec" "-n" "${SANDBOX_NAME}" "--" "sh" "-c" "cd \"\$1\" && export SHELL=/bin/zsh PROMPT=\"[openshell:\$2] %~ %# \" && exec zsh -f" "_" "${SANDBOX_DIR}" "${SANDBOX_NAME}"
             }
         }
     }
@@ -166,14 +168,39 @@ else
     SESSION_NAME="openshell-${SANDBOX_NAME}-${_slug}"
 fi
 
-# attach or create
-if "$ZELLIJ_BIN" list-sessions --short --no-formatting 2>/dev/null | grep -qx -- "$SESSION_NAME"; then
-    exec "$ZELLIJ_BIN" attach "$SESSION_NAME"
-else
+# attach or create (with EXITED resurrection and --fresh)
+if [[ "${FRESH:-0}" -eq 1 ]]; then
+    _existing=$("$ZELLIJ_BIN" list-sessions --no-formatting 2>/dev/null || true)
+    if printf '%s\n' "$_existing" | grep -qE "^${SESSION_NAME}( |$)"; then
+        "$ZELLIJ_BIN" delete-session --force "$SESSION_NAME" 2>/dev/null || "$ZELLIJ_BIN" delete-session "$SESSION_NAME" 2>/dev/null || true
+    fi
     _tmp_base="${TMPDIR:-/tmp}"
     LAYOUT_DIR=$(mktemp -d "${_tmp_base%/}/zos-layout.XXXXXX")
     LAYOUT_FILE="$LAYOUT_DIR/layout.kdl"
     trap 'rm -rf "$LAYOUT_DIR"' EXIT
     gen_layout > "$LAYOUT_FILE"
     "$ZELLIJ_BIN" --new-session-with-layout "$LAYOUT_FILE" --session "$SESSION_NAME"
+else
+    _sessions=$("$ZELLIJ_BIN" list-sessions --no-formatting 2>/dev/null || true)
+    _matched_line=$(printf '%s\n' "$_sessions" | grep -E "^${SESSION_NAME}( |$$)" || true)
+    if [[ -n "$_matched_line" ]]; then
+        if printf '%s\n' "$_matched_line" | grep -q "EXITED"; then
+            "$ZELLIJ_BIN" delete-session "$SESSION_NAME" 2>/dev/null || true
+            _tmp_base="${TMPDIR:-/tmp}"
+            LAYOUT_DIR=$(mktemp -d "${_tmp_base%/}/zos-layout.XXXXXX")
+            LAYOUT_FILE="$LAYOUT_DIR/layout.kdl"
+            trap 'rm -rf "$LAYOUT_DIR"' EXIT
+            gen_layout > "$LAYOUT_FILE"
+            "$ZELLIJ_BIN" --new-session-with-layout "$LAYOUT_FILE" --session "$SESSION_NAME"
+        else
+            exec "$ZELLIJ_BIN" attach "$SESSION_NAME"
+        fi
+    else
+        _tmp_base="${TMPDIR:-/tmp}"
+        LAYOUT_DIR=$(mktemp -d "${_tmp_base%/}/zos-layout.XXXXXX")
+        LAYOUT_FILE="$LAYOUT_DIR/layout.kdl"
+        trap 'rm -rf "$LAYOUT_DIR"' EXIT
+        gen_layout > "$LAYOUT_FILE"
+        "$ZELLIJ_BIN" --new-session-with-layout "$LAYOUT_FILE" --session "$SESSION_NAME"
+    fi
 fi
