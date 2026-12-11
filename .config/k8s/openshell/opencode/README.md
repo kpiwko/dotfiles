@@ -96,7 +96,7 @@ The default name is `opencode-dev`; use `--name` for a second sandbox:
 3. **Creates** from a digest-pinned image:
 
    ```text
-   ghcr.io/kpiwko/opencode-sandbox@sha256:98e59336738190566517870f425ec5c5be9ed8bf853cbe2482739a54bdb34de6
+   ghcr.io/kpiwko/opencode-sandbox@sha256:200e2bb3be82c0c980901c97f6365bf748ade23c4aa2855c31efff71225b1eaf
    ```
 
    Pinned by digest, never by tag: a retagged image could move the binary path
@@ -361,14 +361,14 @@ and then fails to resolve any model — verified in a live sandbox.
 
 | Property | Value |
 | --- | --- |
-| Image | `ghcr.io/kpiwko/opencode-sandbox@sha256:98e59336738190566517870f425ec5c5be9ed8bf853cbe2482739a54bdb34de6` |
+| Image | `ghcr.io/kpiwko/opencode-sandbox@sha256:200e2bb3be82c0c980901c97f6365bf748ade23c4aa2855c31efff71225b1eaf` |
 | Base | Red Hat UBI9 (`registry.access.redhat.com/ubi9/ubi`), pinned by digest |
-| OpenCode | `2.4.1`, installed at `/usr/local/bin/opencode` |
+| OpenCode | `2.5.1`, installed at `/usr/local/bin/opencode` |
 | OTEL plugin | `2.1.0`, baked in at `/usr/local/share/opencode/plugins/opencode-plugin-otel` |
 | Workdir | `/sandbox`; the image declares `USER sandbox` (uid 998) for native runs |
 | Platforms | `linux/amd64`, `linux/arm64` |
 | `git` | absent (`git-absent`; Stage 3 will add `git` to `ghcr.io/kpiwko/opencode-sandbox`) |
-| Extras | `pytest` (`9.2.0`) available on `PATH` |
+| Extras | `pytest` (9.2.0), `zsh` (5.8), `git` (2.52.1), `gh` (2.107.0), `glab` (1.138.0) (gh/glab carry zero credentials and zero egress under Stage 2 `sandbox-policy.yaml`) |
 
 One surprise worth knowing when debugging: OpenShell does **not** run the image as
 its declared user. In a live sandbox `id -u` is `10001`, not `998`, and OpenCode

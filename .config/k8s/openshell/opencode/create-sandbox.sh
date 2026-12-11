@@ -47,11 +47,11 @@ GATEWAY_ENDPOINT="${OPENSHELL_GATEWAY_ENDPOINT:-$GATEWAY_ENDPOINT_DEFAULT}"
 # matches on, which turns every request into a denial.
 #
 # Built by https://github.com/kpiwko/opencode-sandbox (OpenShell community base +
-# OpenCode 2.4.1 + the OTEL plugin). The published `anomalyco/opencode` image
+# OpenCode 2.5.1 + zsh, git, gh, glab, and UID 10001 entry + the OTEL plugin). The published `anomalyco/opencode` image
 # ships OpenCode 1.x, which drops the V2 `providers` block and cannot resolve a
 # model. To move to a new build, take the digest printed in that repository's
 # workflow summary.
-IMAGE="ghcr.io/kpiwko/opencode-sandbox@sha256:98e59336738190566517870f425ec5c5be9ed8bf853cbe2482739a54bdb34de6"
+IMAGE="ghcr.io/kpiwko/opencode-sandbox@sha256:200e2bb3be82c0c980901c97f6365bf748ade23c4aa2855c31efff71225b1eaf"
 # Must equal network_policies.*.binaries[].path in sandbox-policy.yaml.
 OPENCODE_BINARY="/usr/local/bin/opencode"
 
