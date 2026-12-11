@@ -519,6 +519,7 @@ def build_parser():
         sp.add_argument("--force", action="store_true")
         sp.add_argument("--update", action="store_true")
         sp.add_argument("--force-reset", action="store_true")
+        sp.add_argument("--sign", action="store_true")
         sp.add_argument("--base", default=None)
         sp.add_argument("--gateway-name", default=None)
         sp.add_argument("--gateway-endpoint", default=None)
@@ -542,6 +543,389 @@ def cmd_list(args, state_dir: Path):
         print("  ".join(r[i].ljust(widths[i]) for i in range(len(headers))))
     return 0
 
+import posixpath, shutil
+
+def _max_bundle_mb():
+    try: return int(os.environ.get("SANDBOX_SYNC_MAX_BUNDLE_MB","256"))
+    except: return 256
+
+def audit_incoming_tree(host_worktree: Path, old_head: str, incoming_ref: str, allow_submodules: bool=False):
+    r = subprocess.run(["git","-C",str(host_worktree),"diff-tree","-r","-z","--raw","--no-renames",old_head, incoming_ref], capture_output=True, text=True)
+    if r.returncode!=0:
+        print(r.stderr, file=sys.stderr); sys.exit(1)
+    # parse NUL-separated
+    parts = r.stdout.split("\0")
+    i=0
+    while i < len(parts):
+        line = parts[i]
+        if not line.startswith(":"):
+            i+=1; continue
+        # format :src_mode dst_mode src_oid dst_oid status\tpath
+        # raw includes tab+path in same token
+        if "\t" in line:
+            meta, path = line.split("\t",1)
+        else:
+            # path is next token
+            meta = line
+            i+=1
+            if i < len(parts): path = parts[i]
+            else: path=""
+        fields = meta.split()
+        # fields: :100644 100644 abc def M
+        dst_mode = fields[1] if len(fields)>=2 else ""
+        dst_oid = fields[3] if len(fields)>=4 else ""
+        status = fields[4] if len(fields)>=5 else ""
+        if status == "D":
+            i+=1; continue
+        # gitlink / .gitmodules
+        base = os.path.basename(path)
+        if not allow_submodules:
+            if base == ".gitmodules" or ".gitmodules" in path.split("/"):
+                print(f"error: .gitmodules addition rejected: {path}", file=sys.stderr); sys.exit(1)
+            if dst_mode == "160000":
+                print(f"error: gitlink rejected: {path}", file=sys.stderr); sys.exit(1)
+        if dst_mode == "120000":
+            # read symlink target
+            cr = subprocess.run(["git","-C",str(host_worktree),"cat-file","-p",dst_oid], capture_output=True, text=True)
+            target = cr.stdout.strip() if cr.returncode==0 else ""
+            if target.startswith("/"):
+                print(f"error: absolute symlink target rejected: {path} -> {target}", file=sys.stderr); sys.exit(1)
+            norm = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
+            if norm == ".." or norm.startswith("../") or norm.startswith("..\\"):
+                print(f"error: escaping symlink rejected: {path} -> {target}", file=sys.stderr); sys.exit(1)
+        i+=1
+
+def verify_and_apply_bundle(host_worktree: Path, expected_branch: str, expected_head: str, slot: str, bundle_path: Path, allow_submodules: bool=False, max_bundle_mb: int=256):
+    import tempfile
+    # 1 regular file + header + size
+    if bundle_path.is_symlink() or not bundle_path.is_file():
+        print("error: bundle not a regular file", file=sys.stderr); sys.exit(1)
+    sz = bundle_path.stat().st_size
+    if sz < 1 or sz > max_bundle_mb*1024*1024:
+        print("error: bundle size out of bounds", file=sys.stderr); sys.exit(1)
+    head = bundle_path.read_bytes()[:64]
+    if not (head.startswith(b"# v2 git bundle") or head.startswith(b"# v3 git bundle")):
+        print("error: invalid bundle header", file=sys.stderr); sys.exit(1)
+    # 2 list-heads exactly one
+    r = subprocess.run(["git","bundle","list-heads",str(bundle_path)], capture_output=True, text=True)
+    if r.returncode!=0:
+        print(r.stderr, file=sys.stderr); sys.exit(1)
+    lines = [l for l in r.stdout.strip().splitlines() if l.strip()]
+    if len(lines)!=1 or f"refs/heads/{expected_branch}" not in lines[0]:
+        print(f"error: bundle must contain exactly refs/heads/{expected_branch}", file=sys.stderr); sys.exit(1)
+    # 3 verify
+    r = subprocess.run(["git","-C",str(host_worktree),"bundle","verify",str(bundle_path)], capture_output=True, text=True)
+    if r.returncode!=0:
+        print(r.stderr, file=sys.stderr); sys.exit(1)
+    # 4 fetch
+    safe = slugify_safe(slot)
+    tmp_ref = f"refs/sandbox-incoming/{safe}"
+    try:
+        r = subprocess.run(["git","-C",str(host_worktree),"-c","transfer.fsckObjects=true","-c","fetch.fsckObjects=true","-c","core.hooksPath=/dev/null","fetch","--no-tags","--no-recurse-submodules",str(bundle_path),f"refs/heads/{expected_branch}:{tmp_ref}"], capture_output=True, text=True)
+        if r.returncode!=0:
+            print(r.stderr, file=sys.stderr); sys.exit(1)
+        # 5 ancestry
+        old_head = subprocess.run(["git","-C",str(host_worktree),"rev-parse","HEAD"], capture_output=True, text=True).stdout.strip()
+        anc = subprocess.run(["git","-C",str(host_worktree),"merge-base","--is-ancestor",old_head, tmp_ref])
+        if anc.returncode!=0:
+            print("error: non-fast-forward pull rejected", file=sys.stderr); sys.exit(1)
+        # 6 audit
+        audit_incoming_tree(host_worktree, old_head, tmp_ref, allow_submodules)
+        # 7 ff-only merge
+        r = subprocess.run(["git","-C",str(host_worktree),"-c","core.hooksPath=/dev/null","merge","--ff-only",tmp_ref], capture_output=True, text=True)
+        if r.returncode!=0:
+            print(r.stderr, file=sys.stderr); sys.exit(1)
+        new_head = subprocess.run(["git","-C",str(host_worktree),"rev-parse","HEAD"], capture_output=True, text=True).stdout.strip()
+        cnt = int(subprocess.run(["git","-C",str(host_worktree),"rev-list","--count",f"{old_head}..{new_head}"], capture_output=True, text=True).stdout.strip() or "0")
+        log = subprocess.run(["git","-C",str(host_worktree),"log","--oneline",f"{old_head}..{new_head}"], capture_output=True, text=True).stdout.strip()
+        return cnt, log
+    finally:
+        subprocess.run(["git","-C",str(host_worktree),"update-ref","-d",tmp_ref], capture_output=True)
+
+def cmd_pull(args, state_dir: Path):
+    remote_root = Path(os.environ.get("SANDBOX_SYNC_REMOTE_ROOT","/sandbox"))
+    host_path = Path(args.path) if args.path else Path.cwd()
+    state_dir_p = Path(state_dir)
+    store = StateStore(state_dir_p)
+    # determine slots
+    sandbox_name = args.sandbox or os.environ.get("OPENSHELL_SANDBOX_NAME","opencode-dev")
+    validate_sandbox_name(sandbox_name)
+    # load repos
+    data = store.load(sandbox_name)
+    repos = data.get("repos",{})
+    if args.all:
+        slots = list(repos.keys())
+        if not slots:
+            print("no synced repos", file=sys.stderr); return 0
+    else:
+        # try dest else resolve from host_path
+        if args.dest:
+            validate_slot(args.dest)
+            slots = [args.dest]
+        else:
+            try:
+                info_tmp = resolve_host_repo(host_path)
+                ent = store.find_entry(sandbox_name, host_worktree=info_tmp.worktree_root)
+                if not ent:
+                    print("error: no synced slot for this worktree", file=sys.stderr); return 1
+                slots = [ent[0]]
+            except SystemExit:
+                raise
+            except Exception as e:
+                print(f"error: {e}", file=sys.stderr); return 1
+    client = OpenShellClient(os.environ.get("OPENSHELL_BIN","openshell"), args.gateway_name or os.environ.get("OPENSHELL_GATEWAY_NAME","devcluster-k8s"), args.gateway_endpoint or os.environ.get("OPENSHELL_GATEWAY_ENDPOINT","https://127.0.0.1:17910"))
+    client.ensure_ready(sandbox_name, auto_start=not args.no_start, timeout=int(os.environ.get("SANDBOX_SYNC_START_TIMEOUT","60")))
+    for slot in slots:
+        validate_slot(slot)
+        entry = repos.get(slot)
+        if not entry:
+            print(f"error: unknown slot {slot}", file=sys.stderr); return 1
+        host_wt = Path(entry["host_worktree"])
+        expected_branch = entry["branch"]
+        info = resolve_host_repo(host_wt)
+        if info.branch != expected_branch:
+            print(f"error: host branch mismatch: expected {expected_branch} got {info.branch}", file=sys.stderr); return 1
+        if is_protected(info.branch, info.default_branch):
+            print(f"error: refusing protected branch {info.branch}", file=sys.stderr); return 1
+        # dirty host
+        dr = subprocess.run(["git","-C",str(info.worktree_root),"status","--porcelain"], capture_output=True, text=True)
+        if dr.stdout.strip():
+            print("error: dirty host worktree", file=sys.stderr); return 1
+        # probe remote dir
+        dest_path = remote_root / "work" / slot
+        remote_exists = dest_path.exists()
+        if remote_root == Path("/sandbox"):
+            r = client.exec(sandbox_name, ["test","-d",str(dest_path)])
+            remote_exists = (r.returncode==0)
+            if dest_path.is_symlink() or (dest_path.exists() and not dest_path.is_dir()):
+                pass
+        if not remote_exists:
+            print("error: remote directory missing - sandbox may have been recreated, push again", file=sys.stderr); return 1
+        # check .git symlink
+        git_path = dest_path / ".git"
+        if git_path.is_symlink():
+            print("error: remote .git is symlink", file=sys.stderr); return 1
+        # sandbox dirty check
+        dr2 = subprocess.run(["git","-C",str(dest_path),"status","--porcelain"], capture_output=True, text=True) if dest_path.exists() else subprocess.CompletedProcess([],0,"","")
+        if dr2.stdout.strip() and not args.allow_sandbox_dirty:
+            print("error: dirty sandbox worktree", file=sys.stderr); return 1
+        if dr2.stdout.strip() and args.allow_sandbox_dirty:
+            print("warning: dirty sandbox worktree", file=sys.stderr)
+        host_head = info.head_oid
+        sb_head = subprocess.run(["git","-C",str(dest_path),"rev-parse","HEAD"], capture_output=True, text=True).stdout.strip() if dest_path.exists() else ""
+        if sb_head == host_head:
+            print(f"{slot}: already up to date")
+            # handle --sign when already up to date: if commits since base are unsigned and --sign requested, sign them
+            if args.sign:
+                base_oid = entry.get("base_oid","")
+                if base_oid:
+                    # check if any commit since base is unsigned
+                    gp = subprocess.run(["git","-C",str(info.worktree_root),"log","--format=%G?","--no-merges",f"{base_oid}..HEAD"], capture_output=True, text=True).stdout
+                    if "N" in gp or "U" in gp or "B" in gp:
+                        pre = base_oid
+                        r = subprocess.run(["git","-C",str(info.worktree_root),"-c","core.hooksPath=/dev/null","rebase","--gpg-sign","--force-rebase",pre], capture_output=True, text=True)
+                        if r.returncode!=0:
+                            print(r.stderr, file=sys.stderr); return 1
+                        new_head = subprocess.run(["git","-C",str(info.worktree_root),"rev-parse","HEAD"], capture_output=True, text=True).stdout.strip()
+                        data["repos"][slot]["last_pulled_oid"]=new_head
+                        store.save(sandbox_name, data)
+            else:
+                # unsigned note if commit.gpgsign true
+                gp_cfg = subprocess.run(["git","-C",str(info.worktree_root),"config","--type=bool","--get","commit.gpgsign"], capture_output=True, text=True)
+                if gp_cfg.stdout.strip()=="true":
+                    print("note: host has commit.gpgsign=true; use sandbox-sync pull --sign to sign pulled commits", file=sys.stderr)
+            continue
+        # build incremental bundle in sandbox
+        base_or_last = entry.get("last_pulled_sandbox_oid") or entry.get("last_pulled_oid") or entry.get("base_oid") or entry.get("last_pushed_oid") or host_head
+        # verify sandbox has base as ancestor? fallback to full
+        anc = subprocess.run(["git","-C",str(dest_path),"merge-base","--is-ancestor",base_or_last,"HEAD"]) if base_or_last else subprocess.CompletedProcess([],1,"","")
+        if base_or_last and anc.returncode==0:
+            bundle_spec = f"{base_or_last}..refs/heads/{expected_branch}"
+        else:
+            bundle_spec = f"refs/heads/{expected_branch}"
+        # create bundle in sandbox /sandbox/.cache
+        tmp_bundle_remote = f"{remote_root}/.cache/sandbox-sync/{slugify_safe(slot)}-out-{os.urandom(4).hex()}.bundle"
+        # ensure cache dir
+        if remote_root != Path("/sandbox"):
+            (Path(tmp_bundle_remote).parent).mkdir(parents=True, exist_ok=True)
+            # create bundle locally
+            r = subprocess.run(["git","-C",str(dest_path),"bundle","create",tmp_bundle_remote, bundle_spec], capture_output=True, text=True)
+            if r.returncode!=0:
+                print(r.stderr, file=sys.stderr); return 1
+        else:
+            client.exec(sandbox_name, ["mkdir","-p",str(Path(tmp_bundle_remote).parent)])
+            r = client.exec(sandbox_name, ["sh","-c",'trap "rm -f \\"$1\\"" EXIT; git -C "$2" bundle create "$1" "$3"','_',tmp_bundle_remote,str(dest_path),bundle_spec])
+            if r.returncode!=0:
+                print(r.stderr, file=sys.stderr); return 1
+        # download
+        tmpdir = Path(tempfile.mkdtemp(prefix="sandbox-sync-pull-"))
+        os.chmod(tmpdir, 0o700)
+        try:
+            bundle_local = client.download_file(sandbox_name, tmp_bundle_remote, tmpdir)
+            # if fake local, download is no-op; bundle is at tmp_bundle_remote
+            if not bundle_local.exists() or bundle_local.is_dir():
+                # fallback to remote file
+                if Path(tmp_bundle_remote).is_file():
+                    bundle_local = Path(tmp_bundle_remote)
+            pre_pull_oid = host_head
+            cnt, log = verify_and_apply_bundle(info.worktree_root, expected_branch, sb_head, slot, bundle_local, allow_submodules=args.allow_submodules, max_bundle_mb=_max_bundle_mb())
+            # handle signing
+            sandbox_head = sb_head
+            if args.sign and cnt>0:
+                r = subprocess.run(["git","-C",str(info.worktree_root),"-c","core.hooksPath=/dev/null","rebase","--gpg-sign","--force-rebase",pre_pull_oid], capture_output=True, text=True)
+                if r.returncode!=0:
+                    print(r.stderr, file=sys.stderr); return 1
+                new_host_head = subprocess.run(["git","-C",str(info.worktree_root),"rev-parse","HEAD"], capture_output=True, text=True).stdout.strip()
+                data["repos"][slot]["last_pulled_sandbox_oid"]=sandbox_head
+                data["repos"][slot]["last_pulled_oid"]=new_host_head
+            elif cnt>0:
+                data["repos"][slot]["last_pulled_sandbox_oid"]=sandbox_head
+                data["repos"][slot]["last_pulled_oid"]=sandbox_head
+                gp_cfg = subprocess.run(["git","-C",str(info.worktree_root),"config","--type=bool","--get","commit.gpgsign"], capture_output=True, text=True)
+                if gp_cfg.stdout.strip()=="true":
+                    print("note: pulled commits are unsigned; use sandbox-sync pull --sign to sign", file=sys.stderr)
+            if cnt>0:
+                data["repos"][slot]["pulled_at"]="now"
+                store.save(sandbox_name, data)
+            print(f"{slot}: pulled {cnt} commits")
+            # also record for push --update recognition
+            # ensure last_pulled_sandbox_oid set even without sign path above
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            # cleanup remote bundle
+            try:
+                if Path(tmp_bundle_remote).exists():
+                    Path(tmp_bundle_remote).unlink()
+                else:
+                    client.exec(sandbox_name, ["rm","-f",tmp_bundle_remote])
+            except: pass
+    return 0
+
+def cmd_status(args, state_dir: Path):
+    store = StateStore(Path(state_dir))
+    sandbox_name = args.sandbox or os.environ.get("OPENSHELL_SANDBOX_NAME","opencode-dev")
+    validate_sandbox_name(sandbox_name)
+    # --no-start: don't start pod
+    client = OpenShellClient(os.environ.get("OPENSHELL_BIN","openshell"), args.gateway_name or os.environ.get("OPENSHELL_GATEWAY_NAME","devcluster-k8s"), args.gateway_endpoint or os.environ.get("OPENSHELL_GATEWAY_ENDPOINT","https://127.0.0.1:17910"))
+    phase = client.get_phase(sandbox_name)
+    if phase in ("Stopped","Suspended") and args.no_start:
+        if args.json_out:
+            print(json.dumps({"sandbox":sandbox_name,"phase":"Stopped","repos":[]}))
+        else:
+            print(f"sandbox {sandbox_name}: phase Stopped")
+        return 0
+    if phase in ("Stopped","Suspended") and not args.no_start:
+        client.ensure_ready(sandbox_name, auto_start=True)
+        phase = client.get_phase(sandbox_name) or phase
+    remote_root = Path(os.environ.get("SANDBOX_SYNC_REMOTE_ROOT","/sandbox"))
+    # df/du
+    usage = {}
+    if remote_root != Path("/sandbox"):
+        usage = {"free_kb": 9999999, "used": "0"}
+    else:
+        r = client.exec(sandbox_name, ["sh","-c","df -Pk /sandbox | tail -1"])
+        usage["df"]=r.stdout.strip()
+        r2 = client.exec(sandbox_name, ["sh","-c","du -sh /sandbox/work 2>/dev/null || echo unknown"])
+        usage["du"]=r2.stdout.strip()
+    data = store.load(sandbox_name)
+    repos = data.get("repos",{})
+    rows=[]
+    for slot, entry in repos.items():
+        dest_path = remote_root / "work" / slot
+        exists = dest_path.exists()
+        dirty = ""
+        ahead=behind=0
+        if exists:
+            hr = entry.get("host_worktree","")
+            if hr and Path(hr).exists():
+                host_head = subprocess.run(["git","-C",hr,"rev-parse","HEAD"], capture_output=True, text=True).stdout.strip()
+                sb_head = subprocess.run(["git","-C",str(dest_path),"rev-parse","HEAD"], capture_output=True, text=True).stdout.strip()
+                if host_head and sb_head:
+                    try:
+                        ahead = int(subprocess.run(["git","-C",hr,"rev-list","--count",f"{host_head}..{sb_head}"], capture_output=True, text=True).stdout.strip() or 0)
+                        behind = int(subprocess.run(["git","-C",hr,"rev-list","--count",f"{sb_head}..{host_head}"], capture_output=True, text=True).stdout.strip() or 0)
+                    except: pass
+            dr = subprocess.run(["git","-C",str(dest_path),"status","--porcelain"], capture_output=True, text=True)
+            if dr.stdout.strip(): dirty="dirty"
+        else:
+            dirty="remote directory missing"
+        rows.append({"slot":slot,"branch":entry.get("branch",""),"ahead":ahead,"behind":behind,"dirty":dirty, "phase": phase or "Ready"})
+    rows[0:0]  # placeholder
+    if args.json_out:
+        print(json.dumps({"sandbox":sandbox_name,"phase":phase or "Ready","usage":usage,"repos":rows}, indent=2))
+    else:
+        if phase: print(f"sandbox {sandbox_name}: phase {phase}")
+        if usage: print(f"usage: {usage}")
+        for r in rows:
+            print(f"{r['slot']} {r['branch']} ahead={r['ahead']} behind={r['behind']} {r['dirty']}")
+            if "remote directory missing" in r["dirty"]:
+                print(f"  remote directory missing for {r['slot']}")
+    return 0
+
+def cmd_rm(args, state_dir: Path):
+    store = StateStore(Path(state_dir))
+    sandbox_name = args.sandbox or os.environ.get("OPENSHELL_SANDBOX_NAME","opencode-dev")
+    validate_sandbox_name(sandbox_name)
+    data = store.load(sandbox_name)
+    slot = args.dest
+    if not slot and args.path:
+        info = resolve_host_repo(Path(args.path))
+        ent = store.find_entry(sandbox_name, host_worktree=info.worktree_root)
+        if ent: slot = ent[0]
+    if not slot:
+        print("error: specify --dest", file=sys.stderr); return 1
+    validate_slot(slot)
+    # path-confined validation
+    if ".." in slot.split("/") or slot.startswith("/"):
+        print("error: invalid slot", file=sys.stderr); return 1
+    remote_root = Path(os.environ.get("SANDBOX_SYNC_REMOTE_ROOT","/sandbox"))
+    dest_path = (remote_root / "work" / slot).resolve() if (remote_root / "work" / slot).exists() else (remote_root / "work" / slot)
+    # ensure inside remote_root/work
+    try:
+        dest_path.relative_to((remote_root / "work").resolve() if (remote_root / "work").exists() else (remote_root / "work"))
+    except ValueError:
+        print("error: slot escapes work dir", file=sys.stderr); return 1
+    entry = data.get("repos",{}).get(slot)
+    if entry:
+        # protect unpulled commits
+        if not args.force and dest_path.exists():
+            dr = subprocess.run(["git","-C",str(dest_path),"status","--porcelain"], capture_output=True, text=True)
+            if dr.stdout.strip():
+                print("error: dirty sandbox, use --force", file=sys.stderr); return 1
+            # check ahead
+            host_wt = entry.get("host_worktree")
+            if host_wt and Path(host_wt).exists():
+                host_head = subprocess.run(["git","-C",host_wt,"rev-parse","HEAD"], capture_output=True, text=True).stdout.strip()
+                sb_head = subprocess.run(["git","-C",str(dest_path),"rev-parse","HEAD"], capture_output=True, text=True).stdout.strip()
+                if host_head and sb_head:
+                    ahead = subprocess.run(["git","-C",host_wt,"merge-base","--is-ancestor",sb_head, host_head])
+                    # actually check if sb_head is ancestor of host_head -> no unpulled; if not, has unpulled
+                    # Better: count commits not in host
+                    # if sb_head unknown to host, it is unpulled
+                    known = subprocess.run(["git","-C",host_wt,"cat-file","-e",sb_head], capture_output=True)
+                    if known.returncode!=0:
+                        print("error: unpulled sandbox commits, use --force", file=sys.stderr); return 1
+                    cnt = subprocess.run(["git","-C",host_wt,"rev-list","--count",f"{host_head}..{sb_head}"], capture_output=True, text=True)
+                    try:
+                        if int(cnt.stdout.strip() or "0")>0:
+                            print("error: unpulled sandbox commits, use --force", file=sys.stderr); return 1
+                    except: pass
+    # remove remote unless keep
+    if not args.keep_remote and dest_path.exists():
+        client = OpenShellClient(os.environ.get("OPENSHELL_BIN","openshell"), args.gateway_name or os.environ.get("OPENSHELL_GATEWAY_NAME","devcluster-k8s"), args.gateway_endpoint or os.environ.get("OPENSHELL_GATEWAY_ENDPOINT","https://127.0.0.1:17910"))
+        # no start needed if --no-start? still need to check phase but allow rm metadata anyway
+        # just remove locally for fake root, via exec for real
+        if remote_root != Path("/sandbox"):
+            shutil.rmtree(dest_path, ignore_errors=True)
+        else:
+            client.exec(sandbox_name, ["rm","-rf",str(dest_path)])
+    # delete metadata
+    if slot in data.get("repos",{}):
+        del data["repos"][slot]
+        store.save(sandbox_name, data)
+    return 0
+
+
 def main():
     parser = build_parser()
     args = parser.parse_args()
@@ -553,6 +937,12 @@ def main():
         return cmd_list(args, state_dir)
     elif args.cmd == "push":
         return cmd_push(args, state_dir)
+    elif args.cmd == "pull":
+        return cmd_pull(args, state_dir)
+    elif args.cmd == "status":
+        return cmd_status(args, state_dir)
+    elif args.cmd == "rm":
+        return cmd_rm(args, state_dir)
     else:
         print(f"sandbox-sync {args.cmd}: not yet implemented", file=sys.stderr)
         return 1
