@@ -1436,3 +1436,18 @@ def test_sandbox_agents_md_documents_multi_repo_work_layout_without_host_leakage
     assert "origin/" in ag
     # ensure no host leakage still passes
     test_sandbox_config_has_no_host_leakage()
+
+def test_readme_documents_stage3_bundle_sync_multi_repo_and_pvc_guidance():
+    r = _stage_readme()
+    sec = _section(r, "Repository workflow (Stage 3: sandbox-sync)")
+    for tok in ["sandbox-sync push","sandbox-sync pull","sandbox-sync status","sandbox-sync list","sandbox-sync rm","/sandbox/work/","~/.local/state/opencode/openshell","--ff-only","fsckObjects","sandbox-git start-worktree","sandbox-git publish","zos --work","zos --repo","zos --here","2Gi","workspaceDefaultStorageSize","local-path"]:
+        assert tok in sec, f"missing {tok}"
+    assert "pull --sign" in sec
+    assert "commit.gpgsign" in sec
+    assert "last_pulled_sandbox_oid" in sec
+    assert "symlink" in sec.lower()
+    assert ".gitmodules" in sec
+    notinc = _section(r, "Not included")
+    assert "no mounted host repositories" in notinc.lower()
+    verified = _section(r, "Verified and unverified")
+    assert "Stage 3 live" in verified and "unverified" in verified.lower()

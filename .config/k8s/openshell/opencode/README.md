@@ -148,7 +148,7 @@ Tab 1 (`⬡ <name>`) and Tab 2 (`HOST`) switching via `Alt+1`/`Alt+2` (`Option+1
 zos                                        # opencode-dev @ /sandbox
 zos opencode-stage2                        # named sandbox @ /sandbox
 zos opencode-stage2 /sandbox/my-repo       # named sandbox @ subdirectory (session: openshell-opencode-stage2-my-repo)
-zos --name opencode-stage2 --dir /sandbox/my-repo --print-layout  # print KDL without launching
+zos --name opencode-stage2 --dir /sandbox/my-repo --print-layout  # --work / --repo <slot> / --here also available (Stage 3)  # print KDL without launching
 ```
 
 The sandbox's HOME is `/sandbox`, so OpenCode state and session data are expected
@@ -258,7 +258,12 @@ Verified in a live run on 2026-12-11 against the devcluster gateway (recreated `
 - **Native shell.** `openshell sandbox exec --tty --workdir /sandbox --env SHELL=/bin/zsh --env "PS1=[openshell:opencode-stage2] %~ %# " -- zsh -f` verified (`SHELL=/bin/zsh`, `ZSH=5.8`, `PROMPT` populated from `PS1`).
 - **Inference & deny-by-default.** `> orchestrator · architect` → `ready` and `curl https://registry.npmjs.org` exit `7` re-verified on `2.5.1`.
 
-Still unverified:
+Verified offline Stage 3 (2026-12-11): `bash -n create-sandbox.sh`, `py_compile sandbox-sync`, `pytest --binary sandbox-sync` and `--binary zos` all pass; `sandbox-sync push/pull --sign/status/list/rm` + `zos --work/--repo/--here` verified via offline fake-openshell harness.
+
+Still unverified (pending Task 6 live cluster):
+
+- **Stage 3 live end-to-end `sandbox-sync` + `zos --here`/`--work` round-trip** against `opencode-stage2` (push multi-repo, in-sandbox commits, pull --sign, status/rm) remains unverified until Task 6 runs on the live gateway.
+
 
 - **Duplicate-name create behaviour.** The CLI's own response to an existing
   name has not been exercised; the wrapper's `sandbox get` pre-check is what
@@ -326,11 +331,66 @@ not create.
 calling shell (`set -a; . ~/.config/k8s/.env; set +a`). The wrapper cannot read it
 from anywhere else, and stops before touching the cluster.
 
+
+## Repository workflow (Stage 3: sandbox-sync)
+
+Host linked worktrees (`~/devel/.worktrees/<rel-repo-path>/<branch-slug>` via `sandbox-git start-worktree`) remain the isolation and publication layer. `sandbox-sync` syncs committed branches as standalone repos under `/sandbox/work/<slot>` via `git bundle` over `openshell sandbox upload/download/exec`.
+
+```
+# host: feature worktree -> sandbox
+sandbox-git start-worktree --branch feat/my-feature
+sandbox-sync push opencode-dev                      # default slot derived from repo path
+sandbox-sync push opencode-dev --dest custom-slot   # explicit slot
+sandbox-sync push opencode-dev --path ~/devel/repo-a --dest repo-a
+
+# enter sandbox (multi-repo ergonomics via zos)
+zos --work # zos opencode-dev --work                             # /sandbox/work (all repos)
+zos --repo repo-a  # e.g. zos opencode-dev --repo repo-a                      # /sandbox/work/repo-a
+zos opencode-dev --repo project/dep-a               # /sandbox/work/project/dep-a (nested)
+zos --here  # zos opencode-dev --here                             # resolve from current host worktree via sandbox-sync list --json
+
+# inside sandbox: offline plain git only (no sandbox-git/sandbox-glab, no forge creds)
+# origin/<base> is a local offline baseline ref for `git diff origin/<base>...HEAD`
+git -C /sandbox/work/repo-a commit -m "feat: ..."
+
+# host: pull back, review, publish
+sandbox-git publish  # after pull, publish to remote
+sandbox-sync pull opencode-dev --dest repo-a
+sandbox-sync pull opencode-dev --all
+sandbox-sync pull --sign                            # host-side commit signing (see below)
+sandbox-sync status opencode-dev                    # df/du, ahead/behind, dirty
+sandbox-sync status --json
+sandbox-sync list opencode-dev --json
+sandbox-sync rm opencode-dev --dest repo-a
+```
+
+Multi-repo single-sandbox: `/sandbox/work/repo-a`, `/sandbox/work/repo-b`, `/sandbox/work/project/dep-a` coexist. Host-only metadata lives in `~/.local/state/opencode/openshell/sandboxes/<sandbox>.json` (never inside `/sandbox`).
+
+### Host-side SSH commit signing
+
+Inside `/sandbox` the git config sets `commit.gpgsign = false` and `tag.gpgsign = false`; zero signing keys ever enter the sandbox. By default `sandbox-sync pull` is `--ff-only` and preserves the unsigned sandbox commits. If the host has `commit.gpgsign=true`, `pull` prints a note reminding the operator. Use `pull --sign` to sign the newly pulled commits on the host via `git rebase --gpg-sign --force-rebase` while tracking `last_pulled_sandbox_oid` separately from `last_pulled_oid`.
+
+### Host-side outbound verification boundary (7 stages)
+
+Every outbound `pull` bundle is verified on the host before any fast-forward:
+
+1. Regular-file header and size cap (`SANDBOX_SYNC_MAX_BUNDLE_MB`, default 512 MiB).
+2. `git bundle list-heads` single-ref check (exactly one `refs/heads/<branch>`).
+3. `git bundle verify`.
+4. `git fetch` with `fsckObjects=true` and `core.hooksPath=/dev/null` into `refs/sandbox-sync/incoming/<slot>`.
+5. Ancestry check (`merge-base --is-ancestor HEAD`).
+6. Symlink-escape and `.gitmodules`/gitlink (`160000`) audit of the incoming tree.
+7. Strict `merge --ff-only` into the non-protected host feature branch only (never protected branches like `main`/`master`/`release/*`, never `$HOME`/`~/.dotfiles`).
+
+### PVC sizing guidance
+
+`~/.config/k8s/openshell/values.yaml` keeps `workspaceDefaultStorageSize: 2Gi` on `local-path` (no volume expansion). `push` pre-flights free space (`df -Pk`), `status` reports `df`/`du`, and `rm` reclaims slot storage. `openshell 0.1.8 sandbox create` has no storage-size flag. To grow capacity, raise `workspaceDefaultStorageSize` and re-render/redeploy for future sandboxes.
+
 ## Not included
 
 This stage deliberately excludes, and its config contains none of:
 
-- repositories: no clone, no mount, no host `$HOME`;
+- no mounted host repositories or shared `.git` directories (Stage 3 syncs via decoupled `git bundle` into `/sandbox/work/<slot>`); no host `$HOME` workspace mount;
 - GitHub or GitLab credentials, deploy keys, or SSH agent;
 - a real workspace — `/sandbox` is disposable and carries only OpenCode state;
 - MCP servers and commands (agents are now included in Stage 2; MCP remains a later stage);
