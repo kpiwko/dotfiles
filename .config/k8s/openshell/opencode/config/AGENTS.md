@@ -17,9 +17,8 @@ Do not attempt to reach anything else. There is no general internet.
 ## Version Control
 
 Use offline plain `git` inside `/sandbox`:
-- Safe to run freely: `status`, `diff`, `log`, `show`, `rev-parse`, `ls-files`, `add`, `commit`, `switch`, `branch`
-- Ask before destructive local operations: `reset`, `clean`, `restore`, `rebase`, `merge`, branch delete or force moves
-- Network operations are denied: `push`, `fetch`, `pull`, `clone`, `ls-remote`, `submodule`
+- Local shell and offline local `git` commands are freely allowed inside `/sandbox` (OpenShell Landlock + deny-by-default egress enforce the real boundary)
+- Network `git` is denied: `push`, `fetch`, `pull`, `clone`, `ls-remote`
 - The host outside the sandbox handles bundle sync and publication
 
 ## Plans

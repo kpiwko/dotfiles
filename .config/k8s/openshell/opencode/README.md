@@ -354,7 +354,7 @@ into the matching host worktree for host-side verification + `sandbox-git publis
 
 ## Agents, skills, and offline Git
 
-Sandbox-native agents (`config/agents/*.md`) use plain offline `git` inside `/sandbox` — never `sandbox-git`. Host parity (mode/model/steps) and permission ordering are enforced by `pytest .config/dotfiles/tests/test_openshell_opencode_sandbox.py`. The `code-quality` skill is a regular-file copy under `config/skills/code-quality/SKILL.md` (not a symlink, because `sandbox upload` preserves symlinks verbatim). `@mohak34/opencode-notifier` and unbaked `superpowers` skills are omitted: the deny-by-default policy blocks `registry.npmjs.org` and offline `git` install.
+Sandbox-native agents (`config/agents/*.md`) allow local shell and offline local `git` freely inside `/sandbox` (`shell "*" -> allow` + 5 network-`git` `deny` rules for `push`/`fetch`/`pull`/`clone`/`ls-remote`); OpenShell Landlock + deny-by-default egress is the security boundary instead of host-style shell globs. Host parity (mode/model/steps) and permission ordering are enforced by `pytest .config/dotfiles/tests/test_openshell_opencode_sandbox.py`. The `code-quality` skill is a regular-file copy under `config/skills/code-quality/SKILL.md` (not a symlink, because `sandbox upload` preserves symlinks verbatim). `@mohak34/opencode-notifier` and unbaked `superpowers` skills are omitted: the deny-by-default policy blocks `registry.npmjs.org` and offline `git` install.
 
 ## Future MCP stage contract
 

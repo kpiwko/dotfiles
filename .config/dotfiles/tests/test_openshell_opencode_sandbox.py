@@ -943,50 +943,24 @@ def test_sandbox_orchestrator_reviewer_planner_architect_boundaries():
 def test_sandbox_worker_and_zweistein_git_permissions_last_match_wins():
     for agent_name in ("worker.md","zweistein.md"):
         perms = _parse_frontmatter(CONFIG_DIR/"agents"/agent_name)["permissions"]
-        # duplicate check
         pairs = [(p["action"],p["resource"]) for p in perms]
         assert len(pairs)==len(set(pairs)), f"duplicate in {agent_name}: {pairs}"
-        # safe local -> allow
-        for cmd in ["git status","git diff","git log -n 5","git show HEAD","git rev-parse --show-toplevel","git add file.py","git commit -m msg","git branch feat/x","git switch -c feat/x","git checkout feat/x"]:
-            assert _decide(perms,"shell",cmd)=="allow", f"{agent_name} {cmd}"
-        # destructive -> ask
-        for cmd in ["git reset --hard HEAD~1","git clean -fd","git restore .","git branch -d topic","git branch -D topic","git branch -f a","git branch -M a b","git checkout -f main","git checkout -- file.py","git switch -f main","git switch --discard-changes main","git commit --amend","git commit -a --amend","git commit -m \"x\" --amend","git branch feat1 -f","git branch --delete x","git branch --force x","git branch --move a b","git branch -m a b","git checkout feat/x -- file","git checkout main -f","git switch -f main","git switch main --discard-changes","git switch -C main","git checkout -B main","git branch -vd x","git branch -vD x"]:
-            assert _decide(perms,"shell",cmd)=="ask", f"{agent_name} {cmd} got {_decide(perms,'shell',cmd)}"
-        # network -> deny
+        for cmd in ["git status","git commit -m msg","git reset --hard HEAD~1","git clean -fd","git rebase main","pytest -q","python3 -c 'print(1)'","git diff","git log","pytest","cargo test"]:
+            assert _decide(perms,"shell",cmd)=="allow", f"{agent_name} {cmd} got {_decide(perms,'shell',cmd)}"
         for cmd in ["git push","git push origin main","git fetch origin","git pull","git clone https://example.com/repo.git","git ls-remote origin"]:
             assert _decide(perms,"shell",cmd)=="deny", f"{agent_name} {cmd}"
-        # dangerous -> deny
-        assert _decide(perms,"shell","rm -rf /sandbox")=="deny"
-        assert _decide(perms,"shell","sudo id")=="deny"
-        # redirect -> ask
-        assert _decide(perms,"shell","cat /sandbox/a > /sandbox/b")=="ask"
-        assert _decide(perms,"shell","jq '.a' > out.json")=="ask"
-        # test runners -> allow
-        for cmd in ["pytest -q","cargo test","go test ./...","npm test"]:
-            assert _decide(perms,"shell",cmd)=="allow", f"{agent_name} {cmd}"
-        # safe forms including -c and commit -m with message
-        for cmd in ['git switch -c feat/my-feature','git checkout -b fix/foo-bar','git commit -m "feat: add x"']:
-            assert _decide(perms,"shell",cmd)=="allow", f"{agent_name} {cmd}"
-        # skills
         assert _decide(perms,"skill","code-quality")=="allow"
         assert _decide(perms,"skill","publish-change")=="deny"
-        assert _decide(perms,"skill","init-change")=="deny"
-        assert _decide(perms,"skill","brainstorming")=="deny"
-        assert _decide(perms,"skill","using-git-worktrees")=="deny"
-        # skill deny before allow
+        assert _decide(perms,"edit","*")=="allow"
+        assert _decide(perms,"execute","*")=="deny"
+        assert _decide(perms,"subagent","*")=="deny"
         skill_order = [(p["resource"],p["effect"]) for p in perms if p["action"]=="skill"]
         assert skill_order.index(("*","deny")) < skill_order.index(("code-quality","allow"))
-
-    # synthetic reorder assertion
     for agent_name in ("worker.md","zweistein.md"):
         perms = _parse_frontmatter(CONFIG_DIR/"agents"/agent_name)["permissions"]
-        # move git branch* allow to end
-        branch_allows = [p for p in perms if p["action"]=="shell" and p["resource"]=="git branch*"]
-        if branch_allows:
-            reordered = [p for p in perms if not (p["action"]=="shell" and p["resource"]=="git branch*")] + branch_allows
-            assert _decide(reordered,"shell","git branch -D topic")=="allow", "reorder should flip to allow"
-            # original must be ask
-            assert _decide(perms,"shell","git branch -D topic")=="ask"
+        reordered = [p for p in perms if not (p["action"]=="shell" and p["resource"]=="*")] + [p for p in perms if p["action"]=="shell" and p["resource"]=="*"]
+        assert _decide(reordered,"shell","git push")=="allow", "moving shell * allow after git push deny should flip to allow"
+        assert _decide(perms,"shell","git push")=="deny"
 
 
 def test_create_sandbox_config_only_skips_config_dir_precondition_and_uploads(tmp_path: Path, clean_env: dict[str, str]) -> None:
