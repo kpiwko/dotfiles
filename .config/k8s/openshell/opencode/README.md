@@ -354,10 +354,10 @@ zos --here                             # resolve from current host worktree via 
 git -C /sandbox/work/repo-a commit -m "feat: ..."
 
 # host: pull back, review, publish
-sandbox-git publish  # after pull, publish to remote
 sandbox-sync pull opencode-dev --dest repo-a
 sandbox-sync pull opencode-dev --all
 sandbox-sync pull --sign                            # host-side commit signing (see below)
+sandbox-git publish  # after pull, publish to remote
 sandbox-sync status opencode-dev                    # df/du, ahead/behind, dirty
 sandbox-sync status --json
 sandbox-sync list opencode-dev --json
