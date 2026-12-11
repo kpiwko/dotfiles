@@ -906,21 +906,22 @@ def cmd_status(args, state_dir: Path):
             try:
                 host_head = subprocess.run(["git","-C",host_wt,"rev-parse","HEAD"], capture_output=True, text=True).stdout.strip()
             except: pass
-        baseline = entry.get("last_pulled_sandbox_oid") or host_head or entry.get("last_pushed_oid") or entry.get("base_oid") or ""
+        baseline = entry.get("last_pulled_sandbox_oid") or entry.get("last_pushed_oid") or entry.get("base_oid") or host_head or ""
         probe = remote_repo_probe(client, sandbox_name, str(remote_root / "work" / slot), host_head=baseline or None)
         if not probe.get("exists"):
             rows.append({"slot":slot,"branch":entry.get("branch",""),"ahead":0,"behind":0,"dirty":"remote directory missing","phase":phase or "Ready"})
             continue
         dirty = "dirty" if probe.get("dirty",0)>0 else ""
-        ahead=behind=0
+        behind=0
         sb_head=probe.get("head","")
+        ahead = None
         if sb_head and host_head:
-            if probe.get("ahead_count", -1) >= 0:
-                ahead = probe.get("ahead_count", 0)
-            elif sb_head in (host_head, entry.get("last_pulled_sandbox_oid")):
-                ahead=0
-            else:
+            if probe["ahead_count"] >= 0:
+                ahead: int | None = probe["ahead_count"]
+            elif probe["head"] and probe["head"] in {host_head, entry.get("last_pulled_sandbox_oid", ""), entry.get("last_pushed_oid", "")}:
                 ahead = 0
+            else:
+                ahead = None
             # behind
             known = subprocess.run(["git","-C",host_wt,"cat-file","-e",sb_head], capture_output=True) if host_wt else None
             if known and known.returncode==0:
@@ -934,7 +935,7 @@ def cmd_status(args, state_dir: Path):
         if phase: print(f"sandbox {sandbox_name}: phase {phase}")
         if usage: print(f"usage: {usage}")
         for r in rows:
-            print(f"{r['slot']} {r['branch']} ahead={r['ahead']} behind={r['behind']} {r['dirty']}")
+            print(f"{r['slot']} {r['branch']} ahead={"?" if r["ahead"] is None else r["ahead"]} behind={r["behind"]} {r["dirty"]}")
             if "remote directory missing" in r["dirty"]:
                 print(f"  remote directory missing for {r['slot']}")
     return 0
