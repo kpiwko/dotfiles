@@ -382,9 +382,11 @@ def test_push_update_after_host_rebase_when_sandbox_matches_last_pulled_oid(tmp_
     # host rebase: amend
     subprocess.run(["git","-C",str(wt),"commit","--amend","-m","amended"], check=True)
     r=push(["--update"])
-    assert r.returncode!=0
-    assert "0 unpulled" in r.stderr or "force-reset" in r.stderr.lower()
-    assert push(["--update","--force-reset"]).returncode==0
+    assert r.returncode==0, r.stderr
+    # verify sandbox HEAD matches new host HEAD
+    host_head=subprocess.run(["git","-C",str(wt),"rev-parse","HEAD"],capture_output=True,text=True).stdout.strip()
+    sb_head2=subprocess.run(["git","-C",str(repo),"rev-parse","HEAD"],capture_output=True,text=True).stdout.strip()
+    assert sb_head2==host_head
 
 def test_push_recovers_when_sandbox_recreated_with_stale_metadata(tmp_path: Path) -> None:
     pr, wt = init_host_repo_and_worktree(tmp_path/"recre",branch="feat/recre")

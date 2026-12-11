@@ -413,102 +413,103 @@ def cmd_push(args, state_dir: Path):
         need_kb = max(int(3*bbytes/1024 + 64*1024), min_free_mb*1024)
         if free_kb < need_kb:
             print(f"error: insufficient PVC free space: need {need_kb}KB, have {free_kb}KB", file=sys.stderr); return 1
-        # probe remote dir
+        # probe remote dir strictly via sandbox exec (zero host filesystem shortcuts)
         dest_path = remote_root / "work" / slot
-        # use client.exec to test existence - in fake, we check local filesystem directly for test harness
-        exists = dest_path.exists()
-        # if fake remote (local dir), use filesystem; otherwise use exec
-        # For test harness, remote_root is tmp_path/sandbox, so filesystem check suffices
-        # In real, fallback to exec check
-        if not exists:
-            # also try exec probe when remote_root is /sandbox
-            if remote_root == Path("/sandbox"):
-                r = client.exec(sandbox_name, ["test","-d",str(dest_path)])
-                exists = (r.returncode==0)
+        probe = remote_repo_probe(client, sandbox_name, str(dest_path))
+        exists = probe["exists"]
         if exists and not args.update:
-            print(f"error: slot {slot} exists, use --update or --dest", file=sys.stderr); return 1
+            print(f"error: slot {slot} exists, use --update or --dest", file=sys.stderr)
+            return 1
+        mode = "fresh" if not exists else ("force-reset" if args.force_reset else "update")
         if exists and args.update:
-            # check unpulled commits / dirty
-            # get sandbox HEAD
-            # In fake env, dest_path is local
-            sb_head = None
-            if (dest_path / ".git").exists():
-                r = subprocess.run(["git","-C",str(dest_path),"rev-parse","HEAD"], capture_output=True, text=True)
-                if r.returncode==0:
-                    sb_head = r.stdout.strip()
-                # dirty check
-                dr2 = subprocess.run(["git","-C",str(dest_path),"status","--porcelain"], capture_output=True, text=True)
-                if dr2.stdout.strip() and not args.force_reset:
-                    print("error: dirty sandbox worktree", file=sys.stderr); return 1
-                if sb_head:
-                    # load state
-                    store = StateStore(state_dir)
-                    entry = store.find_entry(sandbox_name, slot=slot)
-                    last_pulled = None
-                    if entry:
-                        last_pulled = entry[1].get("last_pulled_sandbox_oid") or entry[1].get("last_pulled_oid")
-                    # ancestor check
-                    anc = subprocess.run(["git","-C",str(info.worktree_root),"merge-base","--is-ancestor",sb_head,"HEAD"], capture_output=True)
-                    is_anc = (anc.returncode==0)
-                    if sb_head == info.head_oid:
-                        pass  # no unpulled? actually host already has sandbox head
-                    elif not is_anc:
-                        # check rebase special case
-                        if last_pulled and sb_head == last_pulled and not args.force_reset:
-                            print("error: 0 unpulled sandbox commits; host was rebased, use --update --force-reset", file=sys.stderr); return 1
-                        if not args.force_reset:
-                            print("error: unpulled sandbox commits", file=sys.stderr); return 1
-        # upload + unpack
+            if probe["dirty"] > 0 and not args.force_reset:
+                print("error: dirty sandbox worktree", file=sys.stderr)
+                return 1
+            sb_head = probe["head"]
+            if sb_head:
+                store_chk = StateStore(state_dir)
+                entry_chk = store_chk.find_entry(sandbox_name, slot=slot)
+                known_synced = set()
+                if entry_chk:
+                    for key in ("last_pulled_sandbox_oid", "last_pulled_oid", "last_pushed_oid"):
+                        val = entry_chk[1].get(key)
+                        if val:
+                            known_synced.add(val)
+                anc = subprocess.run(
+                    ["git", "-C", str(info.worktree_root), "merge-base", "--is-ancestor", sb_head, "HEAD"],
+                    capture_output=True,
+                )
+                is_anc = anc.returncode == 0
+                if sb_head == info.head_oid or is_anc:
+                    pass
+                elif sb_head in known_synced:
+                    print(
+                        "note: 0 unpulled sandbox commits; host history was rewritten/signed, resetting sandbox cleanly",
+                        file=sys.stderr,
+                    )
+                    mode = "force-reset"
+                elif not args.force_reset:
+                    print("error: unpulled sandbox commits; pull first or pass --force-reset", file=sys.stderr)
+                    return 1
+        # upload + unpack strictly via client.upload_file + client.exec
         slug = slugify_safe(slot) + "-" + secrets.token_hex(4)
         remote_bundle = str(remote_root / ".cache" / "sandbox-sync" / f"{slug}.bundle")
         client.upload_file(sandbox_name, bundle, remote_bundle)
-        mode = "force-reset" if args.force_reset else ("update" if args.update else "fresh")
-        # Remote unpack: handle both real sandbox and fake local root
-        if remote_root != Path("/sandbox"):
-            # fake local: do unpack directly
-            import subprocess as sp
-            dest_path.mkdir(parents=True, exist_ok=True)
-            # ensure .cache dir and bundle file created by fake upload (exists? fake upload does nothing, but we have local bundle)
-            # simulate upload by copying bundle to remote_bundle path
-            rb = Path(remote_bundle)
-            rb.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(bundle, rb)
-            try:
-                if mode == "fresh":
-                    sp.run(["git","init",str(dest_path)], check=True, capture_output=True)
-                    sp.run(["git","-C",str(dest_path),"fetch","--no-tags",str(rb),f"refs/heads/{info.branch}:refs/heads/{info.branch}"], check=True, capture_output=True)
-                    sp.run(["git","-C",str(dest_path),"fetch","--no-tags",str(rb),f"{full_ref}:refs/remotes/origin/{short_name}"], check=True, capture_output=True)
-                    sp.run(["git","-C",str(dest_path),"symbolic-ref","HEAD",f"refs/heads/{info.branch}"], check=True, capture_output=True)
-                    sp.run(["git","-C",str(dest_path),"checkout","--force",info.branch], check=True, capture_output=True)
-                    for k,v in [("user.name",git_name),("user.email",git_email),("core.hooksPath","/dev/null"),("commit.gpgsign","false"),("tag.gpgsign","false"),("gc.auto","0")]:
-                        sp.run(["git","-C",str(dest_path),"config",k,v], check=True, capture_output=True)
-                else:
-                    # update
-                    sp.run(["git","-C",str(dest_path),"fetch","--no-tags",str(rb),f"refs/heads/{info.branch}:refs/sandbox-inbound/{info.branch}"], check=True, capture_output=True)
-                    sp.run(["git","-C",str(dest_path),"fetch","--no-tags",str(rb),f"{full_ref}:refs/remotes/origin/{short_name}"], check=True, capture_output=True)
-                    if mode == "force-reset":
-                        sp.run(["git","-C",str(dest_path),"reset","--hard",f"refs/sandbox-inbound/{info.branch}"], check=True, capture_output=True)
-                        sp.run(["git","-C",str(dest_path),"branch","-f",info.branch,f"refs/sandbox-inbound/{info.branch}"], check=False, capture_output=True)
-                        sp.run(["git","-C",str(dest_path),"checkout","--force",info.branch], check=True, capture_output=True)
-                    else:
-                        sp.run(["git","-C",str(dest_path),"merge","--ff-only",f"refs/sandbox-inbound/{info.branch}"], check=True, capture_output=True)
-                    sp.run(["git","-C",str(dest_path),"update-ref","-d",f"refs/sandbox-inbound/{info.branch}"], capture_output=True)
-                    for k,v in [("user.name",git_name),("user.email",git_email),("core.hooksPath","/dev/null"),("commit.gpgsign","false"),("tag.gpgsign","false"),("gc.auto","0")]:
-                        sp.run(["git","-C",str(dest_path),"config",k,v], check=True, capture_output=True)
-            finally:
-                try: rb.unlink()
-                except: pass
-        else:
-            # real sandbox exec with trap
-            script = "trap 'rm -f \"$2\"' EXIT; set -e; DEST=\"$1\"; BUNDLE=\"$2\"; BRANCH=\"$3\"; BASE_FULL=\"$4\"; BASE_SHORT=\"$5\"; GIT_NAME=\"$6\"; GIT_EMAIL=\"$7\"; MODE=\"$8\"; if [ \"$MODE\" = \"fresh\" ]; then mkdir -p \"$DEST\"; git init \"$DEST\"; git -C \"$DEST\" fetch --no-tags \"$BUNDLE\" \"refs/heads/$BRANCH:refs/heads/$BRANCH\"; git -C \"$DEST\" fetch --no-tags \"$BUNDLE\" \"$BASE_FULL:refs/remotes/origin/$BASE_SHORT\"; git -C \"$DEST\" symbolic-ref HEAD \"refs/heads/$BRANCH\"; git -C \"$DEST\" checkout --force \"$BRANCH\"; git -C \"$DEST\" config user.name \"$GIT_NAME\"; git -C \"$DEST\" config user.email \"$GIT_EMAIL\"; git -C \"$DEST\" config core.hooksPath /dev/null; git -C \"$DEST\" config commit.gpgsign false; git -C \"$DEST\" config tag.gpgsign false; git -C \"$DEST\" config gc.auto 0; else git -C \"$DEST\" fetch --no-tags \"$BUNDLE\" \"refs/heads/$BRANCH:refs/sandbox-inbound/$BRANCH\"; git -C \"$DEST\" fetch --no-tags \"$BUNDLE\" \"$BASE_FULL:refs/remotes/origin/$BASE_SHORT\"; if [ \"$MODE\" = \"force-reset\" ]; then git -C \"$DEST\" reset --hard \"refs/sandbox-inbound/$BRANCH\"; git -C \"$DEST\" branch -f \"$BRANCH\" \"refs/sandbox-inbound/$BRANCH\"; git -C \"$DEST\" checkout --force \"$BRANCH\"; else git -C \"$DEST\" merge --ff-only \"refs/sandbox-inbound/$BRANCH\"; fi; git -C \"$DEST\" update-ref -d \"refs/sandbox-inbound/$BRANCH\"; fi"
-            r = client.exec(sandbox_name, ["sh","-c",script,"_",str(dest_path),remote_bundle,info.branch,full_ref,short_name,git_name,git_email,mode])
-            if r.returncode!=0:
-                print(r.stderr, file=sys.stderr); return 1
+        unpack_script = (
+            'trap \'rm -f -- "$2"\' EXIT; set -e; '
+            'DEST="$1"; BUNDLE="$2"; BRANCH="$3"; BASE_FULL="$4"; BASE_SHORT="$5"; '
+            'GIT_NAME="$6"; GIT_EMAIL="$7"; MODE="$8"; '
+            'if [ "$MODE" = "fresh" ]; then '
+            'mkdir -p -- "$DEST"; '
+            'git init "$DEST"; '
+            'git -C "$DEST" fetch --no-tags "$BUNDLE" "refs/heads/$BRANCH:refs/heads/$BRANCH"; '
+            'git -C "$DEST" fetch --no-tags "$BUNDLE" "$BASE_FULL:refs/remotes/origin/$BASE_SHORT"; '
+            'git -C "$DEST" symbolic-ref HEAD "refs/heads/$BRANCH"; '
+            'git -C "$DEST" checkout --force "$BRANCH"; '
+            'else '
+            'git -C "$DEST" fetch --no-tags "$BUNDLE" "refs/heads/$BRANCH:refs/sandbox-inbound/$BRANCH"; '
+            'git -C "$DEST" fetch --no-tags "$BUNDLE" "$BASE_FULL:refs/remotes/origin/$BASE_SHORT"; '
+            'if [ "$MODE" = "force-reset" ]; then '
+            'git -C "$DEST" reset --hard "refs/sandbox-inbound/$BRANCH"; '
+            'git -C "$DEST" branch -f "$BRANCH" "refs/sandbox-inbound/$BRANCH" || true; '
+            'git -C "$DEST" checkout --force "$BRANCH"; '
+            'else '
+            'git -C "$DEST" merge --ff-only "refs/sandbox-inbound/$BRANCH"; '
+            'fi; '
+            'git -C "$DEST" update-ref -d "refs/sandbox-inbound/$BRANCH" || true; '
+            'fi; '
+            'git -C "$DEST" config user.name "$GIT_NAME"; '
+            'git -C "$DEST" config user.email "$GIT_EMAIL"; '
+            'git -C "$DEST" config core.hooksPath /dev/null; '
+            'git -C "$DEST" config commit.gpgsign false; '
+            'git -C "$DEST" config tag.gpgsign false; '
+            'git -C "$DEST" config gc.auto 0'
+        )
+        r = client.exec(
+            sandbox_name,
+            ["sh", "-c", unpack_script, "_", str(dest_path), remote_bundle, info.branch, full_ref, short_name, git_name, git_email, mode],
+        )
+        if r.returncode != 0:
+            print(r.stderr, file=sys.stderr)
+            return 1
         # save state
         store = StateStore(state_dir)
         data = store.load(sandbox_name)
-        data["sandbox"]=sandbox_name
-        data["repos"][slot]={"sandbox_dir":str(dest_path),"host_worktree":str(info.worktree_root.resolve()),"host_primary_repo":str(info.primary_repo_root.resolve()),"branch":info.branch,"base_ref":full_ref,"base_oid":base_oid,"last_pushed_oid":info.head_oid,"last_pulled_oid": data.get("repos",{}).get(slot,{}).get("last_pulled_oid",""),"last_pulled_sandbox_oid": data.get("repos",{}).get(slot,{}).get("last_pulled_sandbox_oid",""),"pushed_at":"now","pulled_at": data.get("repos",{}).get(slot,{}).get("pulled_at","")}
+        data["sandbox"] = sandbox_name
+        prev = data.get("repos", {}).get(slot, {})
+        data["repos"][slot] = {
+            "sandbox_dir": str(dest_path),
+            "host_worktree": str(info.worktree_root.resolve()),
+            "host_primary_repo": str(info.primary_repo_root.resolve()),
+            "branch": info.branch,
+            "base_ref": full_ref,
+            "base_oid": base_oid,
+            "last_pushed_oid": info.head_oid,
+            "last_pulled_oid": prev.get("last_pulled_oid", ""),
+            "last_pulled_sandbox_oid": prev.get("last_pulled_sandbox_oid", ""),
+            "pushed_at": _utc_now(),
+            "pulled_at": prev.get("pulled_at", ""),
+        }
         store.save(sandbox_name, data)
         return 0
     finally:
