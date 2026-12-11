@@ -9,11 +9,14 @@ OPENSHELL_BIN="${OPENSHELL_BIN:-openshell}"
 ZELLIJ_BIN="${ZELLIJ_BIN:-zellij}"
 PRINT_LAYOUT=0
 FRESH=0
+DIR_SELECTOR=""
+HERE=0
+REPO_SLOT=""
 
 usage() {
     cat >&2 <<EOF
 usage: zos [SANDBOX_NAME] [SANDBOX_DIR]
-   or: zos [--name NAME] [--dir DIR] [--gateway-name NAME] [--gateway-endpoint URL] [--print-layout] [-h|--help]
+   or: zos [--name NAME] [--dir DIR] [--work] [--repo SLOT] [--here] [--gateway-name NAME] [--gateway-endpoint URL] [--print-layout] [--fresh] [-h|--help]
 EOF
 }
 
@@ -21,10 +24,13 @@ EOF
 POSITIONAL=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --name) [[ $# -ge 2 ]] || { echo "zos: error: --name requires an argument" >&2; usage; exit 2; }; SANDBOX_NAME="$2"; shift 2 ;;
-        --dir) [[ $# -ge 2 ]] || { echo "zos: error: --dir requires an argument" >&2; usage; exit 2; }; SANDBOX_DIR="$2"; shift 2 ;;
+        --name) [[ $# -ge 2 ]] || { echo "zos: error: --name requires an argument" >&2; usage; exit 2; }; SANDBOX_NAME="$2"; SANDBOX_NAME_EXPLICIT=1; shift 2 ;;
+        --dir) [[ $# -ge 2 ]] || { echo "zos: error: --dir requires an argument" >&2; usage; exit 2; }; if [[ -n "$DIR_SELECTOR" ]]; then echo "zos: error: conflicting directory selectors: --dir vs $DIR_SELECTOR" >&2; usage; exit 2; fi; DIR_SELECTOR="--dir"; SANDBOX_DIR="$2"; shift 2 ;;
         --gateway-name) [[ $# -ge 2 ]] || { echo "zos: error: --gateway-name requires an argument" >&2; usage; exit 2; }; GATEWAY_NAME="$2"; shift 2 ;;
         --gateway-endpoint) [[ $# -ge 2 ]] || { echo "zos: error: --gateway-endpoint requires an argument" >&2; usage; exit 2; }; GATEWAY_NAME_CHECK="$2"; if [[ "$GATEWAY_NAME_CHECK" == -* ]]; then echo "zos: error: --gateway-endpoint requires a non-dashed argument" >&2; usage; exit 2; fi; GATEWAY_ENDPOINT="$2"; shift 2 ;;
+        --work) if [[ -n "$DIR_SELECTOR" ]]; then echo "zos: error: conflicting directory selectors: --work vs $DIR_SELECTOR" >&2; usage; exit 2; fi; DIR_SELECTOR="--work"; SANDBOX_DIR="/sandbox/work"; shift ;;
+        --repo) [[ $# -ge 2 ]] || { echo "zos: error: --repo requires an argument" >&2; usage; exit 2; }; if [[ -n "$DIR_SELECTOR" ]]; then echo "zos: error: conflicting directory selectors: --repo vs $DIR_SELECTOR" >&2; usage; exit 2; fi; _slot="$2"; if [[ -z "$_slot" ]]; then echo "zos: error: --repo requires a non-empty argument" >&2; usage; exit 2; fi; if [[ "$_slot" == -* ]]; then echo "zos: error: invalid repo slot: '$_slot'" >&2; usage; exit 2; fi; if [[ "$_slot" == /* ]]; then echo "zos: error: invalid repo slot: '$_slot'" >&2; usage; exit 2; fi; if [[ "$_slot" == *"'"* || "$_slot" == *'"'* || "$_slot" == *\\* ]]; then echo "zos: error: invalid repo slot: must not contain quotes or backslashes" >&2; usage; exit 2; fi; if [[ "$_slot" == *$'\n'* || "$_slot" == *$'\r'* || "$_slot" == *$'\t'* ]]; then echo "zos: error: invalid repo slot" >&2; usage; exit 2; fi; if [[ -n "$(LC_ALL=C printf '%s' "$_slot" | tr -d '[:print:]')" ]]; then echo "zos: error: invalid repo slot" >&2; usage; exit 2; fi; IFS='/' read -ra _parts <<< "$_slot"; for _p in "${_parts[@]}"; do if [[ -z "$_p" ]]; then echo "zos: error: invalid repo slot: empty segment" >&2; usage; exit 2; fi; if [[ "$_p" == ".." ]]; then echo "zos: error: invalid repo slot: must not contain .." >&2; usage; exit 2; fi; if ! [[ "$_p" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then echo "zos: error: invalid repo slot: '$_p'" >&2; usage; exit 2; fi; done; DIR_SELECTOR="--repo"; REPO_SLOT="$_slot"; SANDBOX_DIR="/sandbox/work/${_slot}"; shift 2 ;;
+        --here) if [[ -n "$DIR_SELECTOR" ]]; then echo "zos: error: conflicting directory selectors: --here vs $DIR_SELECTOR" >&2; usage; exit 2; fi; DIR_SELECTOR="--here"; HERE=1; shift ;;
         --fresh) FRESH=1; shift ;;
         --print-layout) PRINT_LAYOUT=1; shift ;;
         -h|--help) usage; exit 0 ;;
@@ -34,7 +40,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 if [[ ${#POSITIONAL[@]} -ge 1 ]]; then SANDBOX_NAME="${POSITIONAL[0]}"; fi
-if [[ ${#POSITIONAL[@]} -ge 2 ]]; then SANDBOX_DIR="${POSITIONAL[1]}"; fi
+if [[ ${#POSITIONAL[@]} -ge 2 ]]; then if [[ -n "$DIR_SELECTOR" ]]; then echo "zos: error: conflicting directory selectors: positional dir vs $DIR_SELECTOR" >&2; usage; exit 2; fi; SANDBOX_DIR="${POSITIONAL[1]}"; fi
 if [[ ${#POSITIONAL[@]} -gt 2 ]]; then echo "zos: error: too many positional arguments" >&2; usage; exit 2; fi
 
 # validation helpers
@@ -99,6 +105,119 @@ layout {
 KDL_EOF
 }
 
+# --here resolution
+if [[ "$HERE" -eq 1 ]]; then
+    _toplevel=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "zos: error: not inside a git repository (required for --here)" >&2; exit 1; }
+    _toplevel=$(printf '%s' "$_toplevel" | sed 's|/$||')
+    _sync_bin="${SANDBOX_SYNC_BIN:-sandbox-sync}"
+    _sync_json=$("$_sync_bin" list --json 2>/dev/null) || { echo "zos: error: failed to run $_sync_bin list --json" >&2; exit 1; }
+    _match_count=$(printf '%s' "$_sync_json" | python3 -c "
+import json,sys,os
+data=json.load(sys.stdin)
+# data may be dict with repos or list
+repos=[]
+if isinstance(data, dict):
+    # Could be single sandbox file or dict of entries
+    if 'repos' in data:
+        for slot,info in data['repos'].items():
+            repos.append((data.get('sandbox',''), slot, info))
+    else:
+        for k,v in data.items():
+            if isinstance(v, dict) and 'repos' in v:
+                for slot,info in v['repos'].items():
+                    repos.append((k, slot, info))
+            elif isinstance(v, dict) and 'host_worktree' in v:
+                repos.append((k, '', v))
+elif isinstance(data, list):
+    for entry in data:
+        sandbox=entry.get('sandbox','')
+        for slot,info in entry.get('repos',{}).items():
+            repos.append((sandbox, slot, info))
+        if 'host_worktree' in entry:
+            repos.append((sandbox, '', entry))
+toplevel=os.environ.get('_ZOS_TOPLEVEL','')
+# Actually read from env passed via python
+import os as _os
+toplevel=_os.environ.get('ZOS_TOPLEVEL','')
+# Fallback: use arg
+# We will pass toplevel as env
+pass
+" 2>&1) || true
+    # simpler: use python to filter directly
+    _resolved=$(ZOS_TOPLEVEL="$_toplevel" ZOS_SANDBOX_NAME="$SANDBOX_NAME" ZOS_HERE_EXPLICIT="$([ -n "${SANDBOX_NAME_EXPLICIT:-}" ] && echo 1 || echo 0)" python3 <<'PYEOF'
+import json, os, sys
+toplevel=os.environ.get("ZOS_TOPLEVEL","")
+sandbox_filter=os.environ.get("ZOS_SANDBOX_NAME","")
+explicit=os.environ.get("ZOS_HERE_EXPLICIT","0")=="1"
+sync_json=os.environ.get("ZOS_SYNC_JSON","")
+data=json.loads(sync_json) if sync_json else {}
+# Actually read from stdin fallback handled outside; we get sync_json via env if needed
+# This block is not used; real logic below via file
+PYEOF
+)
+    # Real resolution: write json to temp and run python
+    _tmp_json=$(mktemp)
+    printf '%s' "$_sync_json" > "$_tmp_json"
+    _here_result=$(ZOS_TOPLEVEL="$_toplevel" ZOS_SANDBOX_NAME="$SANDBOX_NAME" ZOS_HERE_EXPLICIT="${SANDBOX_NAME_EXPLICIT:-}" python3 - "$_tmp_json" <<'PYEOF2'
+import json, os, sys
+toplevel=os.environ["ZOS_TOPLEVEL"]
+sandbox_filter=os.environ.get("ZOS_SANDBOX_NAME","")
+explicit=os.environ.get("ZOS_HERE_EXPLICIT","") != ""
+path=sys.argv[1]
+data=json.loads(open(path).read())
+# Normalize to list of (sandbox, slot, info)
+entries=[]
+if isinstance(data, dict):
+    if "repos" in data:
+        sb=data.get("sandbox", sandbox_filter)
+        for slot,info in data["repos"].items():
+            entries.append((sb, slot, info))
+    else:
+        for k,v in data.items():
+            if isinstance(v, dict) and "repos" in v:
+                for slot,info in v["repos"].items():
+                    entries.append((k, slot, info))
+            elif isinstance(v, dict) and "host_worktree" in v:
+                entries.append((k, "", v))
+elif isinstance(data, list):
+    for entry in data:
+        sb=entry.get("sandbox","")
+        for slot,info in entry.get("repos",{}).items():
+            entries.append((sb, slot, info))
+        if "host_worktree" in entry:
+            entries.append((sb, "", entry))
+# Filter by toplevel
+matches=[e for e in entries if e[2].get("host_worktree")==toplevel]
+if not explicit and sandbox_filter:
+    # If SANDBOX_NAME was default (not explicit), we still filter? Only if explicit we filter
+    pass
+# Actually we need to know if --name was explicitly passed. We track via SANDBOX_NAME_EXPLICIT
+if explicit:
+    matches=[e for e in matches if e[0]==sandbox_filter]
+if len(matches)==0:
+    print("UNMAPPED", end="")
+    sys.exit(0)
+if len(matches)>1:
+    print("AMBIGUOUS:"+",".join(m[0]+"/"+m[1] for m in matches), end="")
+    sys.exit(0)
+sb,slot,info=matches[0]
+print(sb+"\t"+info.get("sandbox_dir",""), end="")
+PYEOF2
+)
+    rm -f "$_tmp_json"
+    if [[ "$_here_result" == "UNMAPPED" ]]; then
+        echo "zos: error: no synced slot matches current directory '$_toplevel' (hint: run sandbox-sync push)" >&2
+        exit 1
+    fi
+    if [[ "$_here_result" == AMBIGUOUS* ]]; then
+        echo "zos: error: multiple sandboxes match current directory '$_toplevel': ${_here_result#AMBIGUOUS:} (hint: specify --name)" >&2
+        exit 1
+    fi
+    IFS=$'\t' read -r _here_sandbox _here_dir <<< "$_here_result"
+    if [[ -n "$_here_sandbox" ]]; then SANDBOX_NAME="$_here_sandbox"; fi
+    SANDBOX_DIR="$_here_dir"
+fi
+
 if [[ "$PRINT_LAYOUT" -eq 1 ]]; then
     gen_layout
     exit 0
@@ -154,6 +273,13 @@ else
         echo "zos: error: sandbox '$SANDBOX_NAME' is not ready (phase: $_sandbox_phase)" >&2
     fi
     exit 1
+fi
+
+if [[ "$PRINT_LAYOUT" -eq 0 && "$SANDBOX_DIR" != "/sandbox" ]]; then
+    if ! "$OPENSHELL_BIN" -g "$GATEWAY_NAME" --gateway-endpoint "$GATEWAY_ENDPOINT" sandbox exec -n "$SANDBOX_NAME" -- test -d "$SANDBOX_DIR" 2>/dev/null; then
+        echo "zos: error: remote directory $SANDBOX_DIR does not exist in sandbox $SANDBOX_NAME (hint: run sandbox-sync push)" >&2
+        exit 1
+    fi
 fi
 
 find_session_line() {
