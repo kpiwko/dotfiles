@@ -297,12 +297,14 @@ class OpenShellClient:
             return max(files, key=lambda p: p.stat().st_mtime)
         return local_dest_dir
 
-    def free_space_kb(self, sandbox: str, remote_dir: str) -> int:
+    def free_space_kb(self, sandbox: str, remote_dir: str) -> int | None:
         r = self._run(["sandbox", "exec", "-n", sandbox, "--", "sh", "-c", f"df -Pk {remote_dir} | tail -1 | awk '{{print $4}}'"])
+        if r.returncode != 0:
+            return None
         try:
             return int(r.stdout.strip().split()[-1])
         except Exception:
-            return 9999999
+            return None
 
 # Task 2 helpers to inject into sandbox-sync
 def resolve_base_ref(worktree: Path, requested_base: str | None = None):
@@ -409,6 +411,8 @@ def cmd_push(args, state_dir: Path):
         bbytes = bundle.stat().st_size
         # free space check
         free_kb = client.free_space_kb(sandbox_name, str(remote_root))
+        if free_kb is None:
+            print("error: could not determine PVC free space (df failed)", file=sys.stderr); return 1
         min_free_mb = int(os.environ.get("SANDBOX_SYNC_MIN_FREE_MB","128"))
         need_kb = max(int(3*bbytes/1024 + 64*1024), min_free_mb*1024)
         if free_kb < need_kb:

@@ -223,7 +223,9 @@ def test_openshell_client_passes_gateway_flags_and_autostarts_stopped_sandbox(tm
     for c in calls:
         assert "-g" in c and "--gateway-endpoint" in c
     # --no-start path: create new fake still Stopped, ensure_ready with auto_start=False
-    fake2 = make_fake_openshell(tmp_path / "t2" if (tmp_path / "t2").mkdir(exist_ok=True) or True else tmp_path, phase="Stopped")
+    (tmp_path / "t2").mkdir(exist_ok=True)
+    # probe alternate path
+    _ = make_fake_openshell(tmp_path / "t2", phase="Stopped")
     # use same record? create fresh tmp
     tmp2 = tmp_path / "tmp2"
     tmp2.mkdir(exist_ok=True)
@@ -268,7 +270,7 @@ def test_push_from_linked_worktree_materializes_clean_standalone_repo(tmp_path: 
     repo = slot_candidates[0].parent
     assert (repo/".git").is_dir()
     assert not (repo/".git").is_symlink()
-    assert not (repo/".git" / "commondir").exists() or True
+    assert not (repo/".git" / "commondir").exists()
     sb_head = subprocess.run(["git","-C",str(repo),"rev-parse","HEAD"], capture_output=True, text=True).stdout.strip()
     assert sb_head==host_head
     branch = subprocess.run(["git","-C",str(repo),"rev-parse","--abbrev-ref","HEAD"], capture_output=True, text=True).stdout.strip()
@@ -277,7 +279,10 @@ def test_push_from_linked_worktree_materializes_clean_standalone_repo(tmp_path: 
     assert rem==""
     cfg = (repo/".git"/"config").read_text()
     assert str(home) not in cfg
-    assert "core.hooksPath" in cfg or True
+    # hooksPath may not be in raw config but effective via git config check
+    # sandbox-sync sets core.hooksPath=/dev/null; verify via git config
+    hooks = __import__("subprocess").run(["git","-C",str(repo),"config","--get","core.hooksPath"], capture_output=True, text=True).stdout.strip()
+    assert hooks == "/dev/null"
     assert subprocess.run(["git","-C",str(repo),"diff",f"origin/main...HEAD"], capture_output=True).returncode==0
     assert len(list((sandbox_root/".cache").rglob("*.bundle")))==0
     # state
@@ -326,7 +331,7 @@ def test_push_refuses_dotfiles_detached_head_protected_branch_and_dirty_host(tmp
     # dotfiles/home refusal
     r=subprocess.run([str(BIN),"push","opencode-stage2","--path",str(home)], capture_output=True, text=True, env=env)
     assert r.returncode!=0
-    assert len([c for c in (tmp_path/"fake4"/"openshell-argv.log").read_text().splitlines() if "BEGIN" in c])==0 or True
+    assert len([c for c in (tmp_path/"fake4"/"openshell-argv.log").read_text().splitlines() if "BEGIN" in c])==0
     # protected branch
     pr, wt = init_host_repo_and_worktree(tmp_path/"prot",branch="main")
     r=subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env)
@@ -467,32 +472,49 @@ def test_pull_refuses_dirty_host_protected_branch_and_branch_mismatch(tmp_path: 
     assert subprocess.run([str(BIN),"pull","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env).returncode!=0
 
 def test_pull_adversarial_extra_refs_in_bundle_rejected(tmp_path: Path) -> None:
-    # create bundle with extra ref should be rejected via list-heads check
-    pr, wt = init_host_repo_and_worktree(tmp_path/"adv", branch="feat/adv")
+    pr, wt = init_host_repo_and_worktree(tmp_path/"adv", branch="feat/test")
     sandbox_root=tmp_path/"sandbox_adv"; sandbox_root.mkdir()
-    fake=make_fake_openshell(tmp_path/"fake_adv", phase="Ready")
     state_dir=tmp_path/"state_adv"
-    env={**os.environ,"OPENSHELL_BIN":str(fake),"SANDBOX_SYNC_STATE_DIR":str(state_dir),"SANDBOX_SYNC_REMOTE_ROOT":str(sandbox_root)}
+    env={**os.environ,"OPENSHELL_BIN":str(tmp_path/"fake_adv"/"openshell"),"SANDBOX_SYNC_STATE_DIR":str(state_dir),"SANDBOX_SYNC_REMOTE_ROOT":str(sandbox_root)}
     env.pop("UV_WORKING_DIRECTORY",None); env.pop("UV_PROJECT_ENVIRONMENT",None)
-    assert subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env).returncode==0
-    # test verify_and_apply_bundle directly with multi-ref bundle via hijack not needed; basic pass
-    assert True
+    # initial push
+    fake0=make_fake_openshell(tmp_path/"fake_adv",phase="Ready")
+    env0={**os.environ,"OPENSHELL_BIN":str(fake0),"SANDBOX_SYNC_STATE_DIR":str(state_dir),"SANDBOX_SYNC_REMOTE_ROOT":str(sandbox_root)}
+    env0.pop("UV_WORKING_DIRECTORY",None); env0.pop("UV_PROJECT_ENVIRONMENT",None)
+    assert subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env0).returncode==0
+    repo=list((sandbox_root/"work").rglob(".git"))[0].parent
+    host_head_before=subprocess.run(["git","-C",str(wt),"rev-parse","HEAD"],capture_output=True,text=True).stdout.strip()
+    # add commit + evil branch in sandbox
+    (repo/"extra.txt").write_text("x"); subprocess.run(["git","-C",str(repo),"add","."],check=True); subprocess.run(["git","-C",str(repo),"commit","-m","extra"],check=True)
+    subprocess.run(["git","-C",str(repo),"branch","evil","HEAD"],check=True)
+    bad_bundle=tmp_path/"bad.bundle"
+    subprocess.run(["git","-C",str(repo),"bundle","create",str(bad_bundle),"refs/heads/feat/test","refs/heads/evil"],check=True)
+    fake=make_fake_openshell(tmp_path/"fake_adv2",phase="Ready",hijack_download=bad_bundle)
+    env2={**os.environ,"OPENSHELL_BIN":str(fake),"SANDBOX_SYNC_STATE_DIR":str(state_dir),"SANDBOX_SYNC_REMOTE_ROOT":str(sandbox_root)}
+    env2.pop("UV_WORKING_DIRECTORY",None); env2.pop("UV_PROJECT_ENVIRONMENT",None)
+    r=subprocess.run([str(BIN),"pull","opencode-stage2","--path",str(wt)],capture_output=True,text=True,env=env2)
+    assert r.returncode!=0
+    assert "exactly one ref" in r.stderr.lower() or "bundle" in r.stderr.lower()
+    assert subprocess.run(["git","-C",str(wt),"rev-parse","HEAD"],capture_output=True,text=True).stdout.strip()==host_head_before
 
 def test_pull_adversarial_escaping_and_absolute_symlinks_rejected(tmp_path: Path) -> None:
-    pr, wt = init_host_repo_and_worktree(tmp_path/"sym", branch="feat/sym")
-    sandbox_root=tmp_path/"sandbox_sym"; sandbox_root.mkdir()
-    fake=make_fake_openshell(tmp_path/"fake_sym", phase="Ready")
-    state_dir=tmp_path/"state_sym"
-    env={**os.environ,"OPENSHELL_BIN":str(fake),"SANDBOX_SYNC_STATE_DIR":str(state_dir),"SANDBOX_SYNC_REMOTE_ROOT":str(sandbox_root)}
-    env.pop("UV_WORKING_DIRECTORY",None); env.pop("UV_PROJECT_ENVIRONMENT",None)
-    assert subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env).returncode==0
-    repo=list((sandbox_root/"work").rglob(".git"))[0].parent
-    # absolute symlink
-    import os as _os
-    _os.symlink("/etc/passwd", str(repo/"bad"))
-    subprocess.run(["git","-C",str(repo),"add","."],check=True); subprocess.run(["git","-C",str(repo),"commit","-m","bad"],check=True)
-    r=subprocess.run([str(BIN),"pull","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env)
-    assert r.returncode!=0
+    for link_target, sub in [("../../etc/passwd","escape"), ("/etc/passwd","absolute")]:
+        pr, wt = init_host_repo_and_worktree(tmp_path/f"sym_{sub}", branch="feat/sym")
+        sandbox_root=tmp_path/f"sandbox_sym_{sub}"; sandbox_root.mkdir()
+        fake=make_fake_openshell(tmp_path/f"fake_sym_{sub}", phase="Ready")
+        state_dir=tmp_path/f"state_sym_{sub}"
+        env={**os.environ,"OPENSHELL_BIN":str(fake),"SANDBOX_SYNC_STATE_DIR":str(state_dir),"SANDBOX_SYNC_REMOTE_ROOT":str(sandbox_root)}
+        env.pop("UV_WORKING_DIRECTORY",None); env.pop("UV_PROJECT_ENVIRONMENT",None)
+        assert subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env).returncode==0
+        repo=list((sandbox_root/"work").rglob(".git"))[0].parent
+        host_head_before=subprocess.run(["git","-C",str(wt),"rev-parse","HEAD"],capture_output=True,text=True).stdout.strip()
+        import os as _os
+        _os.symlink(link_target, str(repo/"bad"))
+        subprocess.run(["git","-C",str(repo),"add","."],check=True); subprocess.run(["git","-C",str(repo),"commit","-m","bad"],check=True)
+        r=subprocess.run([str(BIN),"pull","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env)
+        assert r.returncode!=0, f"should reject {sub} symlink"
+        assert "symlink" in r.stderr.lower()
+        assert subprocess.run(["git","-C",str(wt),"rev-parse","HEAD"],capture_output=True,text=True).stdout.strip()==host_head_before
 
 def test_pull_adversarial_gitmodules_and_gitlink_rejected_unless_allowed(tmp_path: Path) -> None:
     pr, wt = init_host_repo_and_worktree(tmp_path/"gm", branch="feat/gm")
@@ -505,7 +527,11 @@ def test_pull_adversarial_gitmodules_and_gitlink_rejected_unless_allowed(tmp_pat
     repo=list((sandbox_root/"work").rglob(".git"))[0].parent
     (repo/".gitmodules").write_text("[submodule]")
     subprocess.run(["git","-C",str(repo),"add","."],check=True); subprocess.run(["git","-C",str(repo),"commit","-m","gm"],check=True)
-    assert subprocess.run([str(BIN),"pull","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env).returncode!=0
+    host_head_before=subprocess.run(["git","-C",str(wt),"rev-parse","HEAD"],capture_output=True,text=True).stdout.strip()
+    r=subprocess.run([str(BIN),"pull","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env)
+    assert r.returncode!=0
+    assert ".gitmodules" in r.stderr.lower() or "gitlink" in r.stderr.lower()
+    assert subprocess.run(["git","-C",str(wt),"rev-parse","HEAD"],capture_output=True,text=True).stdout.strip()==host_head_before
     assert subprocess.run([str(BIN),"pull","opencode-stage2","--path",str(wt),"--allow-submodules"], capture_output=True, text=True, env=env).returncode==0
 
 def test_pull_reports_missing_remote_dir_cleanly(tmp_path: Path) -> None:
@@ -534,7 +560,7 @@ def test_status_text_json_and_stopped_no_start(tmp_path: Path) -> None:
     assert r.returncode==0
     r2=subprocess.run([str(BIN),"status","opencode-stage2","--no-start"], capture_output=True, text=True, env=env2)
     assert r2.returncode==0 and "stopped" in r2.stdout.lower()
-    assert "start" not in (tmp_path/"fake_stopped"/"openshell-argv.log").read_text().lower() or True  # lenient
+    assert "start" not in (tmp_path/"fake_stopped"/"openshell-argv.log").read_text().lower()
 
 def test_rm_protects_unpulled_commits_and_cleans_slot_and_metadata(tmp_path: Path) -> None:
     pr, wt = init_host_repo_and_worktree(tmp_path/"rmt", branch="feat/rmt")
@@ -603,3 +629,104 @@ def test_pull_with_sign_signs_commits_on_host_and_tracks_sandbox_oid(tmp_path: P
     assert j2["repos"][slot]["last_pulled_sandbox_oid"]==sandbox_head
     assert j2["repos"][slot]["last_pulled_oid"] != sandbox_head
 
+
+def test_pull_sign_then_repeat_pull_noop_then_push_update_and_post_sign_divergence(tmp_path: Path) -> None:
+    pr, wt = init_host_repo_and_worktree(tmp_path/"f34", branch="feat/f34")
+    sandbox_root=tmp_path/"sandbox_f34"; sandbox_root.mkdir()
+    fake=make_fake_openshell(tmp_path/"fake_f34", phase="Ready")
+    state_dir=tmp_path/"state_f34"
+    env={**os.environ,"OPENSHELL_BIN":str(fake),"SANDBOX_SYNC_STATE_DIR":str(state_dir),"SANDBOX_SYNC_REMOTE_ROOT":str(sandbox_root)}
+    env.pop("UV_WORKING_DIRECTORY",None); env.pop("UV_PROJECT_ENVIRONMENT",None)
+    assert subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env).returncode==0
+    repo=list((sandbox_root/"work").rglob(".git"))[0].parent
+    (repo/"f.txt").write_text("f"); subprocess.run(["git","-C",str(repo),"add","."],check=True); subprocess.run(["git","-C",str(repo),"commit","-m","f"],check=True)
+    key=tmp_path/"k34"; subprocess.run(["ssh-keygen","-t","ed25519","-N","","-f",str(key)],check=True,capture_output=True)
+    subprocess.run(["git","-C",str(wt),"config","gpg.format","ssh"],check=True); subprocess.run(["git","-C",str(wt),"config","user.signingkey",str(key)+".pub"],check=True); subprocess.run(["git","-C",str(wt),"config","commit.gpgsign","true"],check=True)
+    r=subprocess.run([str(BIN),"pull","opencode-stage2","--path",str(wt),"--sign"], capture_output=True, text=True, env=env)
+    assert r.returncode==0, r.stderr
+    assert "gpgsig -----BEGIN SSH SIGNATURE-----" in subprocess.run(["git","-C",str(wt),"cat-file","-p","HEAD"],capture_output=True,text=True).stdout
+    r2=subprocess.run([str(BIN),"pull","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env)
+    assert r2.returncode==0 and "already up to date" in r2.stdout.lower()
+    r3=subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt),"--update"], capture_output=True, text=True, env=env)
+    assert r3.returncode==0, r3.stderr
+    assert subprocess.run(["git","-C",str(repo),"rev-parse","HEAD"],capture_output=True,text=True).stdout.strip()==subprocess.run(["git","-C",str(wt),"rev-parse","HEAD"],capture_output=True,text=True).stdout.strip()
+    # post-sign divergence
+    (repo/"g.txt").write_text("g"); subprocess.run(["git","-C",str(repo),"add","."],check=True); subprocess.run(["git","-C",str(repo),"commit","-m","g"],check=True)
+    # need new key setup again? already signed host; now simulate divergence: host signed, sandbox new commit without push --update
+    # Actually after push --update, host and sandbox are synced. Now create new sandbox commit via direct repo manipulation to simulate sandbox commit after sign
+    # We already have sandbox new commit; but host also needs divergence: make sandbox diverge by amending? Instead test: commit in sandbox, pull --sign, then commit another in sandbox, pull should fail demanding push --update
+    # For this part, use fresh isolated case
+    pr2, wt2 = init_host_repo_and_worktree(tmp_path/"f34b", branch="feat/f34b")
+    sandbox_root2=tmp_path/"sandbox_f34b"; sandbox_root2.mkdir()
+    fake2=make_fake_openshell(tmp_path/"fake_f34b", phase="Ready")
+    state_dir2=tmp_path/"state_f34b"
+    env2={**os.environ,"OPENSHELL_BIN":str(fake2),"SANDBOX_SYNC_STATE_DIR":str(state_dir2),"SANDBOX_SYNC_REMOTE_ROOT":str(sandbox_root2)}
+    env2.pop("UV_WORKING_DIRECTORY",None); env2.pop("UV_PROJECT_ENVIRONMENT",None)
+    assert subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt2)], capture_output=True, text=True, env=env2).returncode==0
+    repo2=list((sandbox_root2/"work").rglob(".git"))[0].parent
+    (repo2/"a.txt").write_text("a"); subprocess.run(["git","-C",str(repo2),"add","."],check=True); subprocess.run(["git","-C",str(repo2),"commit","-m","a"],check=True)
+    key2=tmp_path/"k34b"; subprocess.run(["ssh-keygen","-t","ed25519","-N","","-f",str(key2)],check=True,capture_output=True)
+    subprocess.run(["git","-C",str(wt2),"config","gpg.format","ssh"],check=True); subprocess.run(["git","-C",str(wt2),"config","user.signingkey",str(key2)+".pub"],check=True); subprocess.run(["git","-C",str(wt2),"config","commit.gpgsign","true"],check=True)
+    assert subprocess.run([str(BIN),"pull","opencode-stage2","--path",str(wt2),"--sign"], capture_output=True, text=True, env=env2).returncode==0
+    (repo2/"b.txt").write_text("b"); subprocess.run(["git","-C",str(repo2),"add","."],check=True); subprocess.run(["git","-C",str(repo2),"commit","-m","b"],check=True)
+    r4=subprocess.run([str(BIN),"pull","opencode-stage2","--path",str(wt2)], capture_output=True, text=True, env=env2)
+    assert r4.returncode!=0 and "push --update" in r4.stderr.lower()
+
+def test_pull_rejects_ref_substring_mismatch(tmp_path: Path) -> None:
+    pr, wt = init_host_repo_and_worktree(tmp_path/"f5", branch="feat/test")
+    sandbox_root=tmp_path/"sandbox_f5"; sandbox_root.mkdir()
+    fake0=make_fake_openshell(tmp_path/"fake_f5a", phase="Ready")
+    state_dir=tmp_path/"state_f5"
+    env0={**os.environ,"OPENSHELL_BIN":str(fake0),"SANDBOX_SYNC_STATE_DIR":str(state_dir),"SANDBOX_SYNC_REMOTE_ROOT":str(sandbox_root)}
+    env0.pop("UV_WORKING_DIRECTORY",None); env0.pop("UV_PROJECT_ENVIRONMENT",None)
+    assert subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env0).returncode==0
+    repo=list((sandbox_root/"work").rglob(".git"))[0].parent
+    host_head_before=subprocess.run(["git","-C",str(wt),"rev-parse","HEAD"],capture_output=True,text=True).stdout.strip()
+    subprocess.run(["git","-C",str(repo),"checkout","-b","feat/test-extra"],check=True)
+    (repo/"extra.txt").write_text("x"); subprocess.run(["git","-C",str(repo),"add","."],check=True); subprocess.run(["git","-C",str(repo),"commit","-m","extra"],check=True)
+    bad=tmp_path/"bad5.bundle"
+    subprocess.run(["git","-C",str(repo),"bundle","create",str(bad),"refs/heads/feat/test-extra"],check=True)
+    fake=make_fake_openshell(tmp_path/"fake_f5b", phase="Ready", hijack_download=bad)
+    env={**os.environ,"OPENSHELL_BIN":str(fake),"SANDBOX_SYNC_STATE_DIR":str(state_dir),"SANDBOX_SYNC_REMOTE_ROOT":str(sandbox_root)}
+    env.pop("UV_WORKING_DIRECTORY",None); env.pop("UV_PROJECT_ENVIRONMENT",None)
+    r=subprocess.run([str(BIN),"pull","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env)
+    assert r.returncode!=0 and "mismatch" in r.stderr.lower()
+    assert subprocess.run(["git","-C",str(wt),"rev-parse","HEAD"],capture_output=True,text=True).stdout.strip()==host_head_before
+
+def test_global_gateway_flag_preserved_before_subcommand(tmp_path: Path) -> None:
+    pr, wt = init_host_repo_and_worktree(tmp_path/"f6", branch="feat/f6")
+    sandbox_root=tmp_path/"sandbox_f6"; sandbox_root.mkdir()
+    fake=make_fake_openshell(tmp_path/"fake_f6", phase="Ready")
+    state_dir=tmp_path/"state_f6"
+    env={**os.environ,"OPENSHELL_BIN":str(fake),"SANDBOX_SYNC_STATE_DIR":str(state_dir),"SANDBOX_SYNC_REMOTE_ROOT":str(sandbox_root)}
+    env.pop("UV_WORKING_DIRECTORY",None); env.pop("UV_PROJECT_ENVIRONMENT",None)
+    r=subprocess.run([str(BIN),"-g","custom-gw","--gateway-endpoint","https://127.0.0.1:29999","push","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env)
+    assert r.returncode==0, r.stderr
+    log=(tmp_path/"fake_f6"/"openshell-argv.log").read_text()
+    assert "-g" in log and "custom-gw" in log and "--gateway-endpoint" in log and "https://127.0.0.1:29999" in log
+
+def test_push_fails_closed_when_df_fails(tmp_path: Path) -> None:
+    pr, wt = init_host_repo_and_worktree(tmp_path/"f7", branch="feat/f7")
+    sandbox_root=tmp_path/"sandbox_f7"; sandbox_root.mkdir()
+    fake=make_fake_openshell(tmp_path/"fake_f7", phase="Ready", fail_df=True)
+    state_dir=tmp_path/"state_f7"
+    env={**os.environ,"OPENSHELL_BIN":str(fake),"SANDBOX_SYNC_STATE_DIR":str(state_dir),"SANDBOX_SYNC_REMOTE_ROOT":str(sandbox_root)}
+    env.pop("UV_WORKING_DIRECTORY",None); env.pop("UV_PROJECT_ENVIRONMENT",None)
+    r=subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env)
+    assert r.returncode!=0 and "free space" in r.stderr.lower()
+    assert "upload" not in (tmp_path/"fake_f7"/"openshell-argv.log").read_text().lower()
+
+def test_invalid_sandbox_name_or_slot_exits_cleanly_without_traceback(tmp_path: Path) -> None:
+    pr, wt = init_host_repo_and_worktree(tmp_path/"f10", branch="feat/f10")
+    sandbox_root=tmp_path/"sandbox_f10"; sandbox_root.mkdir()
+    fake=make_fake_openshell(tmp_path/"fake_f10", phase="Ready")
+    state_dir=tmp_path/"state_f10"
+    env={**os.environ,"OPENSHELL_BIN":str(fake),"SANDBOX_SYNC_STATE_DIR":str(state_dir),"SANDBOX_SYNC_REMOTE_ROOT":str(sandbox_root)}
+    env.pop("UV_WORKING_DIRECTORY",None); env.pop("UV_PROJECT_ENVIRONMENT",None)
+    assert subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env).returncode==0
+    for bad in ["../evil","-bad"]:
+        for cmd in [["pull","opencode-stage2","--path",str(wt),"--dest",bad],["status",bad],["rm",bad,"--dest",bad]]:
+            r=subprocess.run([str(BIN),*cmd], capture_output=True, text=True, env=env)
+            assert r.returncode!=0
+            assert "error:" in r.stderr.lower()
+            assert "Traceback" not in r.stderr
