@@ -826,6 +826,8 @@ def test_sandbox_cli_json_valid_and_matches_contract():
     assert data["tabs"]["scope"] == "cwd"
     assert "-opencode.notifications" in data["plugins"]
     assert data["mouse"] is True
+    assert data["highlights"] is False
+    assert data["prompt"]["hints"] is False
     raw = p.read_text()
     assert "/Users/" not in raw
     for kw in ("password", "API_KEY", "BASE_URL"):
@@ -1095,8 +1097,15 @@ def test_zos_print_layout_defaults():
     assert 'tab name="HOST"' in out
     # command= as property on pane
     assert 'pane' in out and 'command="openshell"' in out
-    # KDL escaping: must contain \\w \$ literally
-    assert '\\\\w \\\\$' in out
+    # KDL: zsh PROMPT, no bash, contains [openshell:$2] and zsh prompt escapes
+    assert 'PROMPT=' in out
+    assert 'exec zsh -f' in out
+    assert '[openshell:$2]' in out
+    assert '%~ %# ' in out
+    # bottom pane must not contain bash
+    bottom = [l for l in out.splitlines() if 'exec zsh -f' in l or 'exec bash' in l or 'PROMPT=' in l or 'PS1=' in l]
+    assert bottom, "no bottom pane command found"
+    assert not any('bash' in l for l in bottom), f"bash found in bottom pane: {bottom}"
     # plain HOST pane no hardcoded zsh
     assert 'pane name="HOST \u2014 shell"' in out
     assert 'command="/bin/zsh"' not in out
@@ -1234,7 +1243,7 @@ def test_zos_attach_vs_new_session(tmp_path):
         assert not Path(layout_path).exists(), f"temp layout file not cleaned up: {layout_path}"
     # also verify layout content has correct escaping
     out = _zos_layout("--print-layout").stdout
-    assert '\\\\w \\\\$' in out
+    assert 'PROMPT=' in out and 'exec zsh -f' in out
     assert 'command="openshell"' in out
     assert 'pane name="HOST \u2014 shell"' in out
     assert 'command="/bin/zsh"' not in out
