@@ -53,6 +53,21 @@ def is_protected(branch: str, default: str | None = None) -> bool:
 def slugify_safe(value: str) -> str:
     return re.sub(r'[^A-Za-z0-9._-]', '-', value).strip("-") or "x"
 
+class SyncError(Exception):
+    pass
+
+def _utc_now() -> str:
+    import datetime
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+def remote_repo_probe(client, sandbox: str, remote_path: str) -> dict:
+    r=client.exec(sandbox, ["sh","-c","if [ ! -e \"$1\" ]; then echo \"{\\\"exists\\\":false}\"; exit 0; fi; if [ ! -d \"$1/.git\" ]; then echo \"{\\\"exists\\\":true,\\\"is_git\\\":false}\"; exit 0; fi; head=$(git -C \"$1\" rev-parse HEAD 2>/dev/null || echo \"\"); dirty=$(git -C \"$1\" status --porcelain 2>/dev/null | wc -l); dirty=$(echo $dirty | tr -d \" \"); printf \"{\\\"exists\\\":true,\\\"is_git\\\":true,\\\"head\\\":\\\"%s\\\",\\\"dirty\\\":%s}\" \"$head\" \"${dirty:-0}\"", "_", remote_path])
+    import json as _json
+    try:
+        return _json.loads(r.stdout.strip().splitlines()[-1])
+    except Exception:
+        return {"exists": False}
+
 # --- host repo ---
 @dataclass
 class HostRepoInfo:
@@ -291,13 +306,14 @@ class OpenShellClient:
 
 # Task 2 helpers to inject into sandbox-sync
 def resolve_base_ref(worktree: Path, requested_base: str | None = None):
-    # offline resolution: requested_base -> refs/remotes/origin/HEAD -> origin/main -> origin/master -> heads/main -> heads/master
     import subprocess
+    if requested_base and requested_base.startswith("-"):
+        raise SyncError(f"invalid base ref: {requested_base!r}")
     def exists(ref):
-        r = subprocess.run(["git","-C",str(worktree),"rev-parse","--verify",ref], capture_output=True, text=True)
+        r = subprocess.run(["git","-C",str(worktree),"rev-parse","--verify","--end-of-options",ref], capture_output=True, text=True)
         return r.returncode==0
     def oid(ref):
-        r = subprocess.run(["git","-C",str(worktree),"rev-parse",ref], capture_output=True, text=True)
+        r = subprocess.run(["git","-C",str(worktree),"rev-parse","--end-of-options",ref], capture_output=True, text=True)
         return r.stdout.strip()
     candidates=[]
     if requested_base:
@@ -306,14 +322,20 @@ def resolve_base_ref(worktree: Path, requested_base: str | None = None):
     for cand in candidates:
         if exists(cand):
             full=cand
-            # resolve symref for origin/HEAD
             if cand=="refs/remotes/origin/HEAD":
                 r=subprocess.run(["git","-C",str(worktree),"symbolic-ref",cand], capture_output=True, text=True)
                 if r.returncode==0:
                     full=r.stdout.strip()
             o=oid(full)
-            short=full.split("/")[-1] if "/" in full else full
-            # if full is origin/HEAD resolved, short is actual branch like main
+            if full.startswith("refs/remotes/"):
+                parts=full.split("/",3)
+                short=parts[3] if len(parts)==4 else full
+            elif full.startswith("refs/heads/"):
+                short=full.removeprefix("refs/heads/")
+            elif full.startswith("origin/"):
+                short=full.removeprefix("origin/")
+            else:
+                short=full
             return (full, short, o)
     print("error: could not resolve base ref",file=sys.stderr)
     sys.exit(1)
@@ -521,8 +543,8 @@ def build_parser():
         sp.add_argument("--force-reset", action="store_true")
         sp.add_argument("--sign", action="store_true")
         sp.add_argument("--base", default=None)
-        sp.add_argument("--gateway-name", default=None)
-        sp.add_argument("--gateway-endpoint", default=None)
+        sp.add_argument("-g","--gateway-name", default=argparse.SUPPRESS)
+        sp.add_argument("--gateway-endpoint", default=argparse.SUPPRESS)
     return p
 
 def cmd_list(args, state_dir: Path):
@@ -929,22 +951,26 @@ def cmd_rm(args, state_dir: Path):
 def main():
     parser = build_parser()
     args = parser.parse_args()
-    state_dir = Path(os.environ.get("SANDBOX_SYNC_STATE_DIR", str(Path.home() / ".local" / "state" / "opencode" / "openshell")))
-    if not args.cmd or args.cmd == "list":
-        if not args.cmd:
-            parser.print_help()
-            return 0
-        return cmd_list(args, state_dir)
-    elif args.cmd == "push":
-        return cmd_push(args, state_dir)
-    elif args.cmd == "pull":
-        return cmd_pull(args, state_dir)
-    elif args.cmd == "status":
-        return cmd_status(args, state_dir)
-    elif args.cmd == "rm":
-        return cmd_rm(args, state_dir)
-    else:
-        print(f"sandbox-sync {args.cmd}: not yet implemented", file=sys.stderr)
+    try:
+        state_dir = Path(os.environ.get("SANDBOX_SYNC_STATE_DIR", str(Path.home() / ".local" / "state" / "opencode" / "openshell")))
+        if not args.cmd or args.cmd == "list":
+            if not args.cmd:
+                parser.print_help()
+                return 0
+            return cmd_list(args, state_dir)
+        elif args.cmd == "push":
+            return cmd_push(args, state_dir)
+        elif args.cmd == "pull":
+            return cmd_pull(args, state_dir)
+        elif args.cmd == "status":
+            return cmd_status(args, state_dir)
+        elif args.cmd == "rm":
+            return cmd_rm(args, state_dir)
+        else:
+            print(f"sandbox-sync {args.cmd}: not yet implemented", file=sys.stderr)
+            return 1
+    except (SyncError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
         return 1
 
 if __name__ == "__main__":
