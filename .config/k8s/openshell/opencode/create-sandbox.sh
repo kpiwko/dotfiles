@@ -182,6 +182,7 @@ echo "create-sandbox: creating '$NAME' on $GATEWAY_ENDPOINT from $IMAGE"
     --restart-policy never \
     --policy "$POLICY" \
     --env "HOME=$SANDBOX_HOME" \
+    --env "SHELL=/bin/zsh" \
     --env "AGENTGATEWAY_BASE_URL=$BASE_URL" \
     --env "AGENTGATEWAY_GEMINI_BASE_URL=$GEMINI_BASE_URL" \
     --env "OPENCODE_OTLP_ENDPOINT=$OTLP_ENDPOINT" \
