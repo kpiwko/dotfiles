@@ -816,3 +816,33 @@ def test_status_reports_real_ahead_count_for_sandbox_commits(tmp_path: Path) -> 
     assert len(repos)>=1
     repo_entry=repos[0]
     assert repo_entry["ahead"]==2, f"expected ahead 2 got {repo_entry}"
+
+def test_status_ahead_accurate_when_host_advances_after_push(tmp_path: Path) -> None:
+    pr, wt = init_host_repo_and_worktree(tmp_path/"f17a", branch="feat/f17")
+    sandbox_root=tmp_path/"sandbox_f17"; sandbox_root.mkdir()
+    fake=make_fake_openshell(tmp_path/"fake_f17", phase="Ready")
+    state_dir=tmp_path/"state_f17"
+    env={**os.environ,"OPENSHELL_BIN":str(fake),"SANDBOX_SYNC_STATE_DIR":str(state_dir),"SANDBOX_SYNC_REMOTE_ROOT":str(sandbox_root)}
+    env.pop("UV_WORKING_DIRECTORY",None); env.pop("UV_PROJECT_ENVIRONMENT",None)
+    assert subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env).returncode==0
+    repo=list((sandbox_root/"work").rglob(".git"))[0].parent
+    # host advances after push (unknown to sandbox)
+    (wt/"host_adv.txt").write_text("host"); subprocess.run(["git","-C",str(wt),"add","."],check=True); subprocess.run(["git","-C",str(wt),"commit","-m","host adv"],check=True)
+    # 2 new commits in sandbox
+    for i in range(2):
+        (repo/f"sb{i}.txt").write_text(str(i)); subprocess.run(["git","-C",str(repo),"add","."],check=True); subprocess.run(["git","-C",str(repo),"commit","-m",f"sb{i}"],check=True)
+    r=subprocess.run([str(BIN),"status","opencode-stage2","--json"], capture_output=True, text=True, env=env)
+    assert r.returncode==0, r.stderr
+    j=json.loads(r.stdout)
+    assert j["repos"][0]["ahead"]==2
+    # unknown baseline case: bogus OID
+    st=json.loads((state_dir/"sandboxes"/"opencode-stage2.json").read_text())
+    slot=list(st["repos"].keys())[0]
+    st["repos"][slot]["last_pushed_oid"]="0"*40
+    st["repos"][slot]["base_oid"]="0"*40
+    st["repos"][slot].pop("last_pulled_sandbox_oid",None)
+    (state_dir/"sandboxes"/"opencode-stage2.json").write_text(json.dumps(st))
+    r2=subprocess.run([str(BIN),"status","opencode-stage2","--json"], capture_output=True, text=True, env=env)
+    assert json.loads(r2.stdout)["repos"][0]["ahead"] is None
+    r3=subprocess.run([str(BIN),"status","opencode-stage2"], capture_output=True, text=True, env=env)
+    assert "ahead=?" in r3.stdout
