@@ -156,6 +156,17 @@ else
     exit 1
 fi
 
+find_session_line() {
+    local name="$1" line
+    while IFS= read -r line; do
+        if [[ "$line" == "$name" || "$line" == "$name "* ]]; then
+            printf '%s\n' "$line"
+            return 0
+        fi
+    done
+    return 1
+}
+
 # session naming
 if [[ "$SANDBOX_DIR" == "/sandbox" ]]; then
     SESSION_NAME="openshell-${SANDBOX_NAME}"
@@ -168,7 +179,8 @@ fi
 # attach or create (with EXITED resurrection and --fresh)
 if [[ "${FRESH:-0}" -eq 1 ]]; then
     _existing=$("$ZELLIJ_BIN" list-sessions --no-formatting 2>/dev/null || true)
-    if printf '%s\n' "$_existing" | grep -qE "^${SESSION_NAME}( |$)"; then
+    SESSION_LINE=$(printf '%s\n' "$_existing" | find_session_line "$SESSION_NAME" || true)
+    if [[ -n "$SESSION_LINE" ]]; then
         "$ZELLIJ_BIN" delete-session --force "$SESSION_NAME" 2>/dev/null || "$ZELLIJ_BIN" delete-session "$SESSION_NAME" 2>/dev/null || true
     fi
     _tmp_base="${TMPDIR:-/tmp}"
@@ -179,9 +191,9 @@ if [[ "${FRESH:-0}" -eq 1 ]]; then
     "$ZELLIJ_BIN" --new-session-with-layout "$LAYOUT_FILE" --session "$SESSION_NAME"
 else
     _sessions=$("$ZELLIJ_BIN" list-sessions --no-formatting 2>/dev/null || true)
-    _matched_line=$(printf '%s\n' "$_sessions" | grep -E "^${SESSION_NAME}( |$$)" || true)
-    if [[ -n "$_matched_line" ]]; then
-        if printf '%s\n' "$_matched_line" | grep -q "EXITED"; then
+    SESSION_LINE=$(printf '%s\n' "$_sessions" | find_session_line "$SESSION_NAME" || true)
+    if [[ -n "$SESSION_LINE" ]]; then
+        if printf '%s\n' "$SESSION_LINE" | grep -q "EXITED"; then
             "$ZELLIJ_BIN" delete-session "$SESSION_NAME" 2>/dev/null || true
             _tmp_base="${TMPDIR:-/tmp}"
             LAYOUT_DIR=$(mktemp -d "${_tmp_base%/}/zos-layout.XXXXXX")

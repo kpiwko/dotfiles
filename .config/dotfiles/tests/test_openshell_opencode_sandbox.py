@@ -831,9 +831,6 @@ def test_sandbox_cli_json_valid_and_matches_contract():
     assert data["prompt"]["hints"] is False
     raw = p.read_text()
     assert "/Users/" not in raw
-    for kw in ("password", "API_KEY", "BASE_URL"):
-        assert kw not in raw.lower() or kw.lower() == "api_key" and False, f"secret leak {kw} in cli.json"
-    # check no secrets case-insensitive
     low = raw.lower()
     assert "password" not in low
     assert "api_key" not in low
@@ -1126,12 +1123,12 @@ def test_zos_rejects_invalid_dirs():
         r = _zos_layout("--dir", bad, "--print-layout")
         assert r.returncode != 0, f"should reject {bad!r}"
 
-def test_zos_refuses_nested():
+def test_zos_refuses_nested(tmp_path):
     r = _zos_layout("--print-layout", env={"ZELLIJ": "1"})
     # --print-layout should still succeed even nested
     assert r.returncode == 0
     # without --print-layout, nested should fail - need stubs
-    tmp = Path("/tmp/zos-nested-test")
+    tmp = tmp_path / "zos-nested-test"
     tmp.mkdir(exist_ok=True)
     fake_os = tmp / "openshell"; fake_os.write_text("#!/bin/sh\nexit 0\n"); fake_os.chmod(0o755)
     fake_z = tmp / "zellij"; fake_z.write_text("#!/bin/sh\nexit 0\n"); fake_z.chmod(0o755)
@@ -1284,6 +1281,25 @@ def test_zos_exited_session_recreated(tmp_path):
     assert "delete-session" in content
     assert "openshell-opencode-stage2" in content
     assert "--new-session-with-layout" in content
+
+
+def test_zos_session_matching_literal(tmp_path):
+    fake_os = _zos_fake_openshell_phase(tmp_path, phase="Ready")
+    # bare session name line (no trailing [Created ...]) still matches
+    log = tmp_path / "zellij.log"
+    fake_z = tmp_path / "zellij"
+    fake_z.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\nif echo \"$@\" | grep -q list-sessions; then echo \"openshell-opencode-dev\"; exit 0; fi\nexit 0\n"); fake_z.chmod(0o755)
+    r = _zos_layout(env={"OPENSHELL_BIN": str(fake_os), "ZELLIJ_BIN": str(fake_z), "ZELLIJ": ""})
+    assert r.returncode == 0
+    assert "attach" in log.read_text()
+    # dot does NOT match arbitrary char
+    log.write_text("")
+    fake_z2 = tmp_path / "zellij2"
+    fake_z2.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\nif echo \"$@\" | grep -q list-sessions; then echo \"opencodeXv2\"; exit 0; fi\nexit 0\n"); fake_z2.chmod(0o755)
+    r2 = _zos_layout("--name", "opencode.v2", env={"OPENSHELL_BIN": str(fake_os), "ZELLIJ_BIN": str(fake_z2), "ZELLIJ": ""})
+    assert r2.returncode == 0
+    assert "attach" not in log.read_text()
+    assert "--new-session-with-layout" in log.read_text()
 
 def test_zos_fresh_flag(tmp_path):
     fake_os = _zos_fake_openshell_phase(tmp_path, phase="Ready")

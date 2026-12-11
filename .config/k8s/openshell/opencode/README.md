@@ -110,7 +110,7 @@ The default name is `opencode-dev`; use `--name` for a second sandbox:
    enters the script's argv, its output, or any file in this repository. Do not
    "helpfully" pass it with `--env`: that would expose the credential to process
    listings and logs.
-5. **Uploads config in order** (all with `--no-git-ignore` and `-g devcluster-k8s --gateway-endpoint`): `opencode.json` -> `/sandbox/.config/opencode/opencode.json`, then `config/cli.json` -> `/sandbox/.config/opencode/cli.json`, `config/AGENTS.md` -> `/sandbox/.config/opencode/AGENTS.md`, `config/agents/` -> `/sandbox/.config/opencode`, `config/skills/code-quality/` -> `/sandbox/.config/opencode`. `--config-only` skips the `config/` preconditions/uploads (single-file minimal mode). No symlinks in `config/` — OpenShell `0.1.8` preserves symlinks verbatim, which would create broken `/Users/kpiwko/...` links inside `/sandbox`. `--config-only` skips the `config/` preconditions/uploads (single-file minimal mode). No symlinks in `config/` — OpenShell `0.1.8` preserves symlinks verbatim, which would create broken `/Users/kpiwko/...` links inside `/sandbox`.
+5. **Uploads config in order** (all with `--no-git-ignore` and `-g devcluster-k8s --gateway-endpoint`): `opencode.json` -> `/sandbox/.config/opencode/opencode.json`, then `config/cli.json` -> `/sandbox/.config/opencode/cli.json`, `config/AGENTS.md` -> `/sandbox/.config/opencode/AGENTS.md`, `config/agents/` -> `/sandbox/.config/opencode`, `config/skills/code-quality/` -> `/sandbox/.config/opencode`. `--config-only` skips the `config/` preconditions/uploads (single-file minimal mode). No symlinks in `config/` — OpenShell `0.1.8` preserves symlinks verbatim, which would create broken `/Users/kpiwko/...` links inside `/sandbox`.
 6. **Verifies the binary path.** It resolves `command -v opencode` inside the
    sandbox and fails unless it equals `/usr/local/bin/opencode`, naming the path
    it actually found. Without this check a path mismatch would present as every
@@ -139,8 +139,10 @@ this machine is the host gateway, not the Kubernetes one.
 
 `~/.local/bin/zos` wraps the sandbox in a Zellij session with a top `zellij:tab-bar` (automatically starting `Stopped` sandboxes and failing fast on other non-`Ready` phases):
 
-- `Option+1` — sandbox tab (`⬡ <name>`): top 70% `opencode`, bottom 30% in-sandbox shell (`[openshell:<name>]` zsh PROMPT) via `sandbox exec`.
+- `Option+1` — sandbox tab (`⬡ <name>`): top 70% `opencode`, bottom 30% in-sandbox shell (`PS1="[openshell:<name>] %~ %# "` via `zsh -f`, which imports `PS1` into `PROMPT`) via `sandbox exec`.
 - `Option+2` — `HOST` tab with a host `/bin/zsh` in the directory where `zos` was invoked.
+
+Tab 1 (`⬡ <name>`) and Tab 2 (`HOST`) switching via `Alt+1`/`Alt+2` (`Option+1`/`Option+2` on macOS) relies on this dotfiles repo's `~/.config/zellij/config.kdl` bindings, not keybinds inside the generated KDL layout.
 
 ```text
 zos                                        # opencode-dev @ /sandbox
@@ -238,15 +240,23 @@ Verified in a live run on 2026-11-23 against the devcluster gateway (sandbox
   at connect, and the OTEL plugin only loads because it is baked into the image.
 
 Verified in a live run on 2026-12-10 against the devcluster gateway (sandbox
-`opencode-stage2`, `devcluster-k8s` / `https://127.0.0.1:17910`, same pinned image):
+`opencode-stage2`, `devcluster-k8s` / `https://127.0.0.1:17910`, prior `98e59336…` / `2.4.1` image, 9 files, `git-absent`, full delegation / `stop`/`start` persistence / Landlock / MLflow Exp 23 checks):
 
 - **Stage 2 config upload & layout (F3 settled).** All 9 files (`opencode.json`, `AGENTS.md`, 6 `agents/*.md`, `skills/code-quality/SKILL.md`) landed in the expected `/sandbox/.config/opencode/` hierarchy as regular files (no symlinks), confirming `sandbox upload` preserves directory basenames (`agents/`, `skills/`) when `/sandbox/.config/opencode` already exists. `command -v opencode` resolved to `/usr/local/bin/opencode`.
-- **Image `git` readiness (Stage 3 input).** `command -v git` returned `git-absent` in the pinned UBI9 image — Stage 3 will need `git` added to `ghcr.io/kpiwko/opencode-sandbox`.
+- **Image `git` at that point.** `command -v git` returned `git-absent` in the then-pinned UBI9 image.
 - **Native Gemini & OpenAI-compatible inference.** `opencode run --model agentgateway-gemini/architect "reply with the single word ready"` succeeded (`ready`, exit 0; OCSF/sandbox log showed `ALLOWED POST .../v1beta/models/architect:streamGenerateContent`). `opencode run --model agentgateway/reviewer "reply with the single word ready"` succeeded (`ready`, exit 0; `ALLOWED POST .../v1/chat/completions`). No `policy_denied` for allowed paths; expected denials observed only for unallowed `models.opencode.ai:443` and OTel `/v1/logs` & `/v1/metrics`.
 - **Multi-agent delegation (`orchestrator -> worker`).** Default `orchestrator` (`agentgateway-gemini/architect`) delegated to `@worker` (`agentgateway/worker`), creating `/sandbox/stage2-check.txt` containing `stage2-ok`.
 - **`sandbox stop` / `sandbox start` persistence.** `opencode.json`, `AGENTS.md`, `/sandbox/.local/share/opencode/opencode.db`, and `/sandbox/stage2-check.txt` persisted across `Stopped` -> `Ready`, and post-restart inference succeeded (`agentgateway/worker` -> `persisted`). Note: `agentgateway/illusionist` returned AgentGateway RBAC `Error: model is not authorized for this user` (not a sandbox policy denial).
 - **Hard Landlock & deny-by-default negative checks.** `sandbox get` confirmed `landlock.compatibility: hard_requirement`, `enforcement: enforce`, and 2 endpoints; `curl https://registry.npmjs.org` failed (exit 7); writes to `/usr/local/bin` and `/etc` failed (`Permission denied`); unconfigured `agentgateway-gemini/nonexistent` failed closed (`Model unavailable`).
 - **MLflow Experiment 23 telemetry.** Both OpenCode (`os.type=linux`) and paired AgentGateway traces (`architect`/`reviewer`/`worker`) landed in Experiment 23 and correlated via `mlflow.trace.session`.
+
+Verified in a live run on 2026-12-11 against the devcluster gateway (recreated `opencode-stage2`, `sha256:200e2bb3be82c0c980901c97f6365bf748ade23c4aa2855c31efff71225b1eaf`, OpenCode `v2.5.1`):
+
+- **All 10 regular files uploaded** (including `cli.json` with `highlights: false`, `prompt.hints: false`).
+- **User identity.** `id -un` is `openshell` (`uid=10001(openshell)`), zero `cannot find name for user ID` warning.
+- **Installed tools.** `opencode v2.5.1`, `zsh 5.8`, `git 2.52.1`, `gh 2.107.0`, `glab 1.138.0`, `pytest 9.2.0`.
+- **Native shell.** `openshell sandbox exec --tty --workdir /sandbox --env SHELL=/bin/zsh --env "PS1=[openshell:opencode-stage2] %~ %# " -- zsh -f` verified (`SHELL=/bin/zsh`, `ZSH=5.8`, `PROMPT` populated from `PS1`).
+- **Inference & deny-by-default.** `> orchestrator \u00b7 architect` → `ready` and `curl https://registry.npmjs.org` exit `7` re-verified on `2.5.1`.
 
 Still unverified:
 
@@ -367,7 +377,6 @@ and then fails to resolve any model — verified in a live sandbox.
 | OTEL plugin | `2.1.0`, baked in at `/usr/local/share/opencode/plugins/opencode-plugin-otel` |
 | Workdir | `/sandbox`; the image declares `USER sandbox` (uid 998) for native runs |
 | Platforms | `linux/amd64`, `linux/arm64` |
-| `git` | absent (`git-absent`; Stage 3 will add `git` to `ghcr.io/kpiwko/opencode-sandbox`) |
 | Extras | `pytest` (9.2.0), `zsh` (5.8), `git` (2.52.1), `gh` (2.107.0), `glab` (1.138.0) (gh/glab carry zero credentials and zero egress under Stage 2 `sandbox-policy.yaml`) |
 
 One surprise worth knowing when debugging: OpenShell does **not** run the image as
