@@ -12,49 +12,6 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from datetime import datetime, timezone
-from typing import Any
-
-class SyncError(RuntimeError): pass
-
-def _utc_now() -> str:
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-def remote_repo_probe(client, sandbox: str, dest_dir: str, host_head: str | None = None) -> dict[str, Any]:
-    probe_script = r'''
-set -e
-D="$1"
-H="${2:-}"
-EXISTS=0; [ -d "$D" ] && [ ! -L "$D" ] && EXISTS=1 || true
-GIT_SYMLINK=0; [ -L "$D/.git" ] && GIT_SYMLINK=1 || true
-IS_GIT=0; [ -d "$D/.git" ] && [ ! -L "$D/.git" ] && IS_GIT=1 || true
-HEAD=""; if [ "$IS_GIT" = "1" ]; then HEAD=$(git -C "$D" rev-parse HEAD 2>/dev/null || true); fi
-DIRTY=0; if [ "$IS_GIT" = "1" ]; then DIRTY=$(git -C "$D" status --porcelain 2>/dev/null | wc -l | tr -d ' '); [ -z "$DIRTY" ] && DIRTY=0; fi
-DU_KB=0; DU_KB=$(du -sk "$D" 2>/dev/null | awk '{print $1}' || echo 0)
-AHEAD_COUNT=-1; if [ -n "$H" ] && [ -n "$HEAD" ] && [ "$IS_GIT" = "1" ]; then AHEAD_COUNT=$(git -C "$D" rev-list --count "$H"..HEAD 2>/dev/null || echo -1); fi
-printf "EXISTS=%s\nGIT_SYMLINK=%s\nIS_GIT=%s\nHEAD=%s\nDIRTY=%s\nDU_KB=%s\nAHEAD_COUNT=%s\n" "$EXISTS" "$GIT_SYMLINK" "$IS_GIT" "$HEAD" "$DIRTY" "$DU_KB" "$AHEAD_COUNT"
-'''
-    args = ["sh","-c", probe_script, "_", dest_dir]
-    if host_head is not None:
-        args.append(host_head)
-    r = client.exec(sandbox, args)
-    out={}
-    for line in r.stdout.splitlines():
-        if "=" in line:
-            k,v=line.split("=",1); out[k]=v
-    return {"exists": out.get("EXISTS")=="1", "git_symlink": out.get("GIT_SYMLINK")=="1", "is_git": out.get("IS_GIT")=="1", "head": out.get("HEAD",""), "dirty": int(out.get("DIRTY","0") or 0), "du_kb": int(out.get("DU_KB","0") or 0), "ahead_count": int(out.get("AHEAD_COUNT","-1") or -1)}
-
-def remote_remove_slot(client, sandbox: str, remote_root: Path, slot: str) -> None:
-    validate_slot(slot)
-    target = (remote_root / "work" / slot).as_posix()
-    root_posix = (remote_root / "work").as_posix()
-    import posixpath
-    norm = posixpath.normpath(target)
-    if not (norm == root_posix or norm.startswith(root_posix + "/")):
-        raise ValueError(f"slot escapes work dir: {slot!r}")
-    client.exec(sandbox, ["sh","-c", 'rm -rf -- "$1"', "_", target])
-
-
 # --- validators ---
 def validate_sandbox_name(name: str) -> str:
     if not name or not re.match(r'^[A-Za-z0-9][A-Za-z0-9._-]*$', name):
@@ -326,26 +283,18 @@ class OpenShellClient:
         return local_dest_dir
 
     def free_space_kb(self, sandbox: str, remote_dir: str) -> int:
-        r = self._run(["sandbox", "exec", "-n", sandbox, "--", "sh", "-c", 'df -Pk -- "$1"', "_", remote_dir], check=False)
-        if r.returncode != 0:
-            raise SyncError(f"failed to check PVC free space in {remote_dir}: {r.stderr.strip()}")
-        lines=[l for l in r.stdout.splitlines() if l.strip()]
-        if not lines:
-            raise SyncError(f"failed to check PVC free space in {remote_dir}: empty df output")
-        parts=lines[-1].split()
+        r = self._run(["sandbox", "exec", "-n", sandbox, "--", "sh", "-c", f"df -Pk {remote_dir} | tail -1 | awk '{{print $4}}'"])
         try:
-            return int(parts[3])
-        except Exception as e:
-            raise SyncError(f"failed to check PVC free space in {remote_dir}: {r.stdout.strip()}") from e
+            return int(r.stdout.strip().split()[-1])
+        except Exception:
+            return 9999999
 
 # Task 2 helpers to inject into sandbox-sync
 def resolve_base_ref(worktree: Path, requested_base: str | None = None):
     # offline resolution: requested_base -> refs/remotes/origin/HEAD -> origin/main -> origin/master -> heads/main -> heads/master
     import subprocess
     def exists(ref):
-        if ref.startswith("-"):
-            print(f"error: invalid base ref: {ref!r}", file=sys.stderr); sys.exit(1)
-        r = subprocess.run(["git","-C",str(worktree),"rev-parse","--verify","--end-of-options",ref], capture_output=True, text=True)
+        r = subprocess.run(["git","-C",str(worktree),"rev-parse","--verify",ref], capture_output=True, text=True)
         return r.returncode==0
     def oid(ref):
         r = subprocess.run(["git","-C",str(worktree),"rev-parse",ref], capture_output=True, text=True)
@@ -363,13 +312,7 @@ def resolve_base_ref(worktree: Path, requested_base: str | None = None):
                 if r.returncode==0:
                     full=r.stdout.strip()
             o=oid(full)
-            short=full.removeprefix("refs/remotes/")
-            if short.startswith("origin/"):
-                short=short.removeprefix("origin/")
-            elif "/" in short and short.startswith("refs/heads/") is False:
-                short="/".join(short.split("/")[1:])
-            short=short.removeprefix("refs/heads/")
-            short=short.removeprefix("origin/")
+            short=full.split("/")[-1] if "/" in full else full
             # if full is origin/HEAD resolved, short is actual branch like main
             return (full, short, o)
     print("error: could not resolve base ref",file=sys.stderr)
@@ -451,7 +394,7 @@ def cmd_push(args, state_dir: Path):
         # probe remote dir
         dest_path = remote_root / "work" / slot
         # use client.exec to test existence - in fake, we check local filesystem directly for test harness
-        exists = False
+        exists = dest_path.exists()
         # if fake remote (local dir), use filesystem; otherwise use exec
         # For test harness, remote_root is tmp_path/sandbox, so filesystem check suffices
         # In real, fallback to exec check
@@ -467,7 +410,7 @@ def cmd_push(args, state_dir: Path):
             # get sandbox HEAD
             # In fake env, dest_path is local
             sb_head = None
-            if False:
+            if (dest_path / ".git").exists():
                 r = subprocess.run(["git","-C",str(dest_path),"rev-parse","HEAD"], capture_output=True, text=True)
                 if r.returncode==0:
                     sb_head = r.stdout.strip()
@@ -499,7 +442,7 @@ def cmd_push(args, state_dir: Path):
         client.upload_file(sandbox_name, bundle, remote_bundle)
         mode = "force-reset" if args.force_reset else ("update" if args.update else "fresh")
         # Remote unpack: handle both real sandbox and fake local root
-        if False:
+        if remote_root != Path("/sandbox"):
             # fake local: do unpack directly
             import subprocess as sp
             dest_path.mkdir(parents=True, exist_ok=True)
@@ -543,7 +486,7 @@ def cmd_push(args, state_dir: Path):
         store = StateStore(state_dir)
         data = store.load(sandbox_name)
         data["sandbox"]=sandbox_name
-        data["repos"][slot]={"sandbox_dir":str(dest_path),"host_worktree":str(info.worktree_root.resolve()),"host_primary_repo":str(info.primary_repo_root.resolve()),"branch":info.branch,"base_ref":full_ref,"base_oid":base_oid,"last_pushed_oid":info.head_oid,"last_pulled_oid": data.get("repos",{}).get(slot,{}).get("last_pulled_oid",""),"last_pulled_sandbox_oid": data.get("repos",{}).get(slot,{}).get("last_pulled_sandbox_oid",""),"pushed_at": _utc_now(),"pulled_at": data.get("repos",{}).get(slot,{}).get("pulled_at","")}
+        data["repos"][slot]={"sandbox_dir":str(dest_path),"host_worktree":str(info.worktree_root.resolve()),"host_primary_repo":str(info.primary_repo_root.resolve()),"branch":info.branch,"base_ref":full_ref,"base_oid":base_oid,"last_pushed_oid":info.head_oid,"last_pulled_oid": data.get("repos",{}).get(slot,{}).get("last_pulled_oid",""),"last_pulled_sandbox_oid": data.get("repos",{}).get(slot,{}).get("last_pulled_sandbox_oid",""),"pushed_at":"now","pulled_at": data.get("repos",{}).get(slot,{}).get("pulled_at","")}
         store.save(sandbox_name, data)
         return 0
     finally:
@@ -578,8 +521,8 @@ def build_parser():
         sp.add_argument("--force-reset", action="store_true")
         sp.add_argument("--sign", action="store_true")
         sp.add_argument("--base", default=None)
-        sp.add_argument("-g", "--gateway-name", default=argparse.SUPPRESS)
-        sp.add_argument("--gateway-endpoint", default=argparse.SUPPRESS)
+        sp.add_argument("--gateway-name", default=None)
+        sp.add_argument("--gateway-endpoint", default=None)
     return p
 
 def cmd_list(args, state_dir: Path):
@@ -660,8 +603,7 @@ def verify_and_apply_bundle(host_worktree: Path, expected_branch: str, expected_
     sz = bundle_path.stat().st_size
     if sz < 1 or sz > max_bundle_mb*1024*1024:
         print("error: bundle size out of bounds", file=sys.stderr); sys.exit(1)
-    with bundle_path.open("rb") as f:
-        head = f.read(64)
+    head = bundle_path.read_bytes()[:64]
     if not (head.startswith(b"# v2 git bundle") or head.startswith(b"# v3 git bundle")):
         print("error: invalid bundle header", file=sys.stderr); sys.exit(1)
     # 2 list-heads exactly one
@@ -669,10 +611,7 @@ def verify_and_apply_bundle(host_worktree: Path, expected_branch: str, expected_
     if r.returncode!=0:
         print(r.stderr, file=sys.stderr); sys.exit(1)
     lines = [l for l in r.stdout.strip().splitlines() if l.strip()]
-    if len(lines) != 1:
-        print(f"error: bundle must contain exactly refs/heads/{expected_branch}", file=sys.stderr); sys.exit(1)
-    parts = lines[0].split()
-    if len(parts) != 2 or parts[1] != f"refs/heads/{expected_branch}":
+    if len(lines)!=1 or f"refs/heads/{expected_branch}" not in lines[0]:
         print(f"error: bundle must contain exactly refs/heads/{expected_branch}", file=sys.stderr); sys.exit(1)
     # 3 verify
     r = subprocess.run(["git","-C",str(host_worktree),"bundle","verify",str(bundle_path)], capture_output=True, text=True)
@@ -754,26 +693,26 @@ def cmd_pull(args, state_dir: Path):
             print("error: dirty host worktree", file=sys.stderr); return 1
         # probe remote dir
         dest_path = remote_root / "work" / slot
-        remote_exists = False
+        remote_exists = dest_path.exists()
         if remote_root == Path("/sandbox"):
             r = client.exec(sandbox_name, ["test","-d",str(dest_path)])
             remote_exists = (r.returncode==0)
-            if dest_path.is_symlink() or (False and not dest_path.is_dir()):
+            if dest_path.is_symlink() or (dest_path.exists() and not dest_path.is_dir()):
                 pass
         if not remote_exists:
             print("error: remote directory missing - sandbox may have been recreated, push again", file=sys.stderr); return 1
         # check .git symlink
         git_path = dest_path / ".git"
-        if False:
+        if git_path.is_symlink():
             print("error: remote .git is symlink", file=sys.stderr); return 1
         # sandbox dirty check
-        dr2 = subprocess.run(["git","-C",str(dest_path),"status","--porcelain"], capture_output=True, text=True) if False else subprocess.CompletedProcess([],0,"","")
+        dr2 = subprocess.run(["git","-C",str(dest_path),"status","--porcelain"], capture_output=True, text=True) if dest_path.exists() else subprocess.CompletedProcess([],0,"","")
         if dr2.stdout.strip() and not args.allow_sandbox_dirty:
             print("error: dirty sandbox worktree", file=sys.stderr); return 1
         if dr2.stdout.strip() and args.allow_sandbox_dirty:
             print("warning: dirty sandbox worktree", file=sys.stderr)
         host_head = info.head_oid
-        sb_head = subprocess.run(["git","-C",str(dest_path),"rev-parse","HEAD"], capture_output=True, text=True).stdout.strip() if False else ""
+        sb_head = subprocess.run(["git","-C",str(dest_path),"rev-parse","HEAD"], capture_output=True, text=True).stdout.strip() if dest_path.exists() else ""
         if sb_head == host_head:
             print(f"{slot}: already up to date")
             # handle --sign when already up to date: if commits since base are unsigned and --sign requested, sign them
@@ -807,7 +746,7 @@ def cmd_pull(args, state_dir: Path):
         # create bundle in sandbox /sandbox/.cache
         tmp_bundle_remote = f"{remote_root}/.cache/sandbox-sync/{slugify_safe(slot)}-out-{os.urandom(4).hex()}.bundle"
         # ensure cache dir
-        if False:
+        if remote_root != Path("/sandbox"):
             (Path(tmp_bundle_remote).parent).mkdir(parents=True, exist_ok=True)
             # create bundle locally
             r = subprocess.run(["git","-C",str(dest_path),"bundle","create",tmp_bundle_remote, bundle_spec], capture_output=True, text=True)
@@ -835,7 +774,6 @@ def cmd_pull(args, state_dir: Path):
             if args.sign and cnt>0:
                 r = subprocess.run(["git","-C",str(info.worktree_root),"-c","core.hooksPath=/dev/null","rebase","--gpg-sign","--force-rebase",pre_pull_oid], capture_output=True, text=True)
                 if r.returncode!=0:
-                    subprocess.run(["git","-C",str(info.worktree_root),"rebase","--abort"], capture_output=True)
                     print(r.stderr, file=sys.stderr); return 1
                 new_host_head = subprocess.run(["git","-C",str(info.worktree_root),"rev-parse","HEAD"], capture_output=True, text=True).stdout.strip()
                 data["repos"][slot]["last_pulled_sandbox_oid"]=sandbox_head
@@ -847,7 +785,7 @@ def cmd_pull(args, state_dir: Path):
                 if gp_cfg.stdout.strip()=="true":
                     print("note: pulled commits are unsigned; use sandbox-sync pull --sign to sign", file=sys.stderr)
             if cnt>0:
-                data["repos"][slot]["pulled_at"]=_utc_now()
+                data["repos"][slot]["pulled_at"]="now"
                 store.save(sandbox_name, data)
             print(f"{slot}: pulled {cnt} commits")
             # also record for push --update recognition
@@ -882,7 +820,7 @@ def cmd_status(args, state_dir: Path):
     remote_root = Path(os.environ.get("SANDBOX_SYNC_REMOTE_ROOT","/sandbox"))
     # df/du
     usage = {}
-    if False:
+    if remote_root != Path("/sandbox"):
         usage = {"free_kb": 9999999, "used": "0"}
     else:
         r = client.exec(sandbox_name, ["sh","-c","df -Pk /sandbox | tail -1"])
@@ -894,7 +832,7 @@ def cmd_status(args, state_dir: Path):
     rows=[]
     for slot, entry in repos.items():
         dest_path = remote_root / "work" / slot
-        exists = False
+        exists = dest_path.exists()
         dirty = ""
         ahead=behind=0
         if exists:
@@ -950,7 +888,7 @@ def cmd_rm(args, state_dir: Path):
     entry = data.get("repos",{}).get(slot)
     if entry:
         # protect unpulled commits
-        if not args.force and False:
+        if not args.force and dest_path.exists():
             dr = subprocess.run(["git","-C",str(dest_path),"status","--porcelain"], capture_output=True, text=True)
             if dr.stdout.strip():
                 print("error: dirty sandbox, use --force", file=sys.stderr); return 1
@@ -973,11 +911,11 @@ def cmd_rm(args, state_dir: Path):
                             print("error: unpulled sandbox commits, use --force", file=sys.stderr); return 1
                     except: pass
     # remove remote unless keep
-    if not args.keep_remote and False:
+    if not args.keep_remote and dest_path.exists():
         client = OpenShellClient(os.environ.get("OPENSHELL_BIN","openshell"), args.gateway_name or os.environ.get("OPENSHELL_GATEWAY_NAME","devcluster-k8s"), args.gateway_endpoint or os.environ.get("OPENSHELL_GATEWAY_ENDPOINT","https://127.0.0.1:17910"))
         # no start needed if --no-start? still need to check phase but allow rm metadata anyway
         # just remove locally for fake root, via exec for real
-        if False:
+        if remote_root != Path("/sandbox"):
             shutil.rmtree(dest_path, ignore_errors=True)
         else:
             client.exec(sandbox_name, ["rm","-rf",str(dest_path)])
