@@ -1295,7 +1295,7 @@ def test_zos_session_matching_literal(tmp_path):
     # dot does NOT match arbitrary char
     log.write_text("")
     fake_z2 = tmp_path / "zellij2"
-    fake_z2.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\nif echo \"$@\" | grep -q list-sessions; then echo \"opencodeXv2\"; exit 0; fi\nexit 0\n"); fake_z2.chmod(0o755)
+    fake_z2.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\nif echo \"$@\" | grep -q list-sessions; then echo \"openshell-opencodeXv2\"; exit 0; fi\nexit 0\n"); fake_z2.chmod(0o755)
     r2 = _zos_layout("--name", "opencode.v2", env={"OPENSHELL_BIN": str(fake_os), "ZELLIJ_BIN": str(fake_z2), "ZELLIJ": ""})
     assert r2.returncode == 0
     assert "attach" not in log.read_text()
