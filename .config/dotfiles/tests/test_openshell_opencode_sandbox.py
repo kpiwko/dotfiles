@@ -1316,3 +1316,123 @@ def test_zos_fresh_flag(tmp_path):
     assert "--force" in content
     assert "--new-session-with-layout" in content
 
+
+# --- Task 4: zos multi-repo flags ---
+
+@pytest.mark.binary("zos")
+def test_zos_work_and_repo_flags():
+    r = _zos_layout("--name", "opencode-stage2", "--work", "--print-layout")
+    assert r.returncode == 0, r.stderr
+    assert "/sandbox/work" in r.stdout
+    r = _zos_layout("--name", "opencode-stage2", "--repo", "repo-a", "--print-layout")
+    assert r.returncode == 0, r.stderr
+    assert "/sandbox/work/repo-a" in r.stdout
+    r = _zos_layout("--name", "opencode-stage2", "--repo", "project/dep-a", "--print-layout")
+    assert r.returncode == 0, r.stderr
+    assert "/sandbox/work/project/dep-a" in r.stdout
+    # invalid
+    for bad in ["../escape", "/abs", "a'b"]:
+        r = _zos_layout("--repo", bad, "--print-layout")
+        assert r.returncode == 2, f"should reject {bad!r}: {r.stderr}"
+    # conflicting
+    r = _zos_layout("--work", "--repo", "a", "--print-layout")
+    assert r.returncode == 2
+    r = _zos_layout("--work", "--dir", "/sandbox/work", "--print-layout")
+    assert r.returncode == 2
+    # missing arg
+    r = _zos_layout("--repo", "--print-layout")
+    # --print-layout is consumed as slot? Actually --repo requires arg, then next flag is missing
+    # In our implementation --repo with --print-layout as value will be invalid slot (leading -)
+    assert r.returncode == 2
+
+@pytest.mark.binary("zos")
+def test_zos_here_resolves_synced_worktree_and_rejects_unmapped_or_ambiguous(tmp_path):
+    # Create a real git repo
+    repo = tmp_path / "myrepo"
+    repo.mkdir()
+    import subprocess as sp
+    sp.run(["git","init",str(repo)], check=True, capture_output=True)
+    sp.run(["git","-C",str(repo),"config","user.email","a@a.com"], check=True)
+    sp.run(["git","-C",str(repo),"config","user.name","A"], check=True)
+    (repo / "f.txt").write_text("hi")
+    sp.run(["git","-C",str(repo),"add","."], check=True)
+    sp.run(["git","-C",str(repo),"commit","-m","init"], check=True, capture_output=True)
+    # Create state dir with single sandbox mapping
+    state_dir = tmp_path / "state"
+    sb_dir = state_dir / "sandboxes"
+    sb_dir.mkdir(parents=True)
+    sb_name = "opencode-stage2"
+    slot = "myrepo"
+    (sb_dir / f"{sb_name}.json").write_text(json.dumps({
+        "schema_version": 1, "sandbox": sb_name, "repos": {
+            slot: {"sandbox_dir": f"/sandbox/work/{slot}", "host_worktree": str(repo), "host_primary_repo": str(repo), "branch": "main", "base_ref": "refs/heads/main", "base_oid": "abc"}
+        }
+    }))
+    # fake sandbox-sync that outputs list --json from state file
+    fake_sync = tmp_path / "sandbox-sync"
+    fake_sync.write_text(f"#!/bin/sh\nif [ \"$1\" = \"list\" ]; then cat \"{sb_dir / f'{sb_name}.json'}\"; else echo '{{}}'; fi\n")
+    fake_sync.chmod(0o755)
+    # fake git that still works - use real git; need to ensure rev-parse returns repo path
+    # cwd inside repo
+    env = {"SANDBOX_SYNC_BIN": str(fake_sync)}
+    r = subprocess.run([str(ZOS), "--here", "--print-layout"], capture_output=True, text=True, cwd=str(repo), env={**__import__("os").environ, **env})
+    assert r.returncode == 0, r.stderr
+    assert sb_name in r.stdout
+    assert f"/sandbox/work/{slot}" in r.stdout
+
+    # Two sandboxes matching same worktree -> ambiguous without --name
+    sb2 = "opencode-dev"
+    (sb_dir / f"{sb2}.json").write_text(json.dumps({
+        "schema_version": 1, "sandbox": sb2, "repos": {
+            slot: {"sandbox_dir": f"/sandbox/work/{slot}", "host_worktree": str(repo), "host_primary_repo": str(repo), "branch": "main"}
+        }
+    }))
+    fake_sync2 = tmp_path / "sandbox-sync2"
+    # emits dict of both sandboxes
+    fake_sync2.write_text("#!/bin/sh\ncat <<JSON\n" + json.dumps({sb_name: json.loads((sb_dir / f"{sb_name}.json").read_text()), sb2: json.loads((sb_dir / f"{sb2}.json").read_text())}) + "\nJSON\n")
+    fake_sync2.chmod(0o755)
+    env2 = {"SANDBOX_SYNC_BIN": str(fake_sync2)}
+    r2 = subprocess.run([str(ZOS), "--here", "--print-layout"], capture_output=True, text=True, cwd=str(repo), env={**__import__("os").environ, **env2})
+    assert r2.returncode != 0
+    assert "sandbox-sync push" in r2.stderr or "multiple" in r2.stderr.lower()
+    # with --name disambiguates
+    r3 = subprocess.run([str(ZOS), "--name", sb_name, "--here", "--print-layout"], capture_output=True, text=True, cwd=str(repo), env={**__import__("os").environ, **env2})
+    assert r3.returncode == 0, r3.stderr
+    assert sb_name in r3.stdout
+
+    # Unmapped -> fails with hint
+    other = tmp_path / "other"
+    other.mkdir()
+    sp.run(["git","init",str(other)], check=True, capture_output=True)
+    r4 = subprocess.run([str(ZOS), "--here", "--print-layout"], capture_output=True, text=True, cwd=str(other), env={**__import__("os").environ, **env})
+    assert r4.returncode != 0
+    assert "sandbox-sync push" in r4.stderr
+
+@pytest.mark.binary("zos")
+def test_zos_missing_remote_dir_fails_before_zellij(tmp_path):
+    fake_os = tmp_path / "openshell"
+    fake_os.write_text("#!/bin/sh\nwhile [ $# -ge 2 ] && { [ \"$1\" = \"-g\" ] || [ \"$1\" = \"--gateway-endpoint\" ]; }; do shift 2; done\nif [ \"$1\" = \"sandbox\" ] && [ \"$2\" = \"get\" ]; then printf 'Sandbox:\\n  Phase: Ready\\n'; exit 0; fi\nif [ \"$1\" = \"sandbox\" ] && [ \"$2\" = \"exec\" ]; then exit 1; fi\nexit 0\n")
+    fake_os.chmod(0o755)
+    fake_z = tmp_path / "zellij"
+    fake_z.write_text("#!/bin/sh\necho ZELLIJ_CALLED >> " + str(tmp_path / "zellij_called") + "\nexit 0\n")
+    fake_z.chmod(0o755)
+    r = _zos_layout("--name","opencode-stage2","--repo","missing","--print-layout")
+    # print-layout should skip remote check
+    assert r.returncode == 0
+    r2 = _zos_layout(env={"OPENSHELL_BIN": str(fake_os), "ZELLIJ_BIN": str(fake_z), "ZELLIJ": ""})
+    # default dir /sandbox should not trigger check
+    assert r2.returncode == 0
+    (tmp_path / "zellij_called").unlink(missing_ok=True)
+    # with --repo missing should fail before zellij
+    r3 = subprocess.run([str(ZOS), "--name","opencode-stage2","--repo","missing"], capture_output=True, text=True, env={**__import__("os").environ, "OPENSHELL_BIN": str(fake_os), "ZELLIJ_BIN": str(fake_z), "ZELLIJ": ""})
+    assert r3.returncode != 0
+    assert "sandbox-sync push" in r3.stderr
+    assert not (tmp_path / "zellij_called").exists(), "zellij should not have been called"
+
+@pytest.mark.binary("zos")
+def test_sandbox_agents_md_documents_multi_repo_work_layout_without_host_leakage():
+    ag = (CONFIG_DIR / "AGENTS.md").read_text()
+    assert "/sandbox/work/" in ag
+    assert "origin/" in ag
+    # ensure no host leakage still passes
+    test_sandbox_config_has_no_host_leakage()

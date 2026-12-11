@@ -40,3 +40,10 @@ Use it when a quality check is asked for.
 
 Do not log secrets or tokens. When you report test results, run the tests
 yourself and report what you saw. Do not claim success without evidence.
+
+## Multi-Repository Workspace
+
+Synced repositories live under `/sandbox/work/<repo>` — multiple repositories may coexist under `/sandbox/work/`.
+When working across multiple repositories, set the working directory to `/sandbox/work/<repo>` for each repository's commands rather than combining repos.
+`origin/<base>` is a local offline baseline commit for `git diff origin/<base>...HEAD`; there is no reachable remote.
+Commit completed changes cleanly in each repository before the host pulls them back.
