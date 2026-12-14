@@ -875,6 +875,15 @@ def cmd_pull(args, state_dir: Path):
             _shutil.rmtree(tmpdir, ignore_errors=True)
             client.exec(sandbox_name, ["sh","-c",'rm -f -- "$1"',"_",tmp_bundle_remote], check=False)
 
+def _humanize_kb(kb: int) -> str:
+    if kb >= 1024*1024:
+        gb = kb / (1024*1024)
+        return f"{gb:.0f}G" if gb >= 10 else f"{gb:.1f}G"
+    if kb >= 1024:
+        mb = kb / 1024
+        return f"{mb:.0f}M" if mb >= 10 else f"{mb:.1f}M"
+    return f"{kb}K"
+
 def cmd_status(args, state_dir: Path):
     store = StateStore(Path(state_dir))
     sandbox_name = args.sandbox or os.environ.get("OPENSHELL_SANDBOX_NAME","opencode-dev")
@@ -892,10 +901,25 @@ def cmd_status(args, state_dir: Path):
         phase = client.get_phase(sandbox_name) or phase
     remote_root = Path(os.environ.get("SANDBOX_SYNC_REMOTE_ROOT","/sandbox"))
     r = client.exec(sandbox_name, ["sh","-c",'mkdir -p -- "$1" 2>/dev/null || true; df -Pk -- "$1" | tail -1',"_",str(remote_root)])
-    usage={"df": r.stdout.strip()} if r.returncode==0 else {}
+    df_line = r.stdout.strip() if r.returncode==0 else ""
+    df_parts = df_line.split()
+    df_parsed = {}
+    if len(df_parts) >= 6:
+        try:
+            df_parsed = {"filesystem": df_parts[0], "total_kb": int(df_parts[1]), "used_kb": int(df_parts[2]), "avail_kb": int(df_parts[3]), "use_pct": df_parts[4], "mount": df_parts[5], "raw": df_line}
+        except: df_parsed = {"raw": df_line}
+    elif df_line:
+        df_parsed = {"raw": df_line}
+    usage={"df": df_line} if r.returncode==0 else {}
+    if df_parsed:
+        usage["df_parsed"] = df_parsed
     r2 = client.exec(sandbox_name, ["sh","-c",'du -sh -- "$1" 2>/dev/null || echo 0',"_",str(remote_root / "work")])
-    if r2.stdout.strip():
-        usage["du"]=r2.stdout.strip()
+    du_line = r2.stdout.strip()
+    if du_line:
+        usage["du"]=du_line
+        du_parts = du_line.split()
+        if du_parts:
+            usage["du_size"] = du_parts[0]
     data = store.load(sandbox_name)
     repos = data.get("repos",{})
     rows=[]
@@ -933,12 +957,29 @@ def cmd_status(args, state_dir: Path):
         print(json.dumps({"sandbox":sandbox_name,"phase":phase or "Ready","usage":usage,"repos":rows}, indent=2))
     else:
         if phase: print(f"sandbox {sandbox_name}: phase {phase}")
-        if usage: print(f"usage: {usage}")
-        for r in rows:
-            ahead_str = "?" if r["ahead"] is None else str(r["ahead"])
-            print(f"{r['slot']} {r['branch']} ahead={ahead_str} behind={r['behind']} {r['dirty']}")
-            if "remote directory missing" in r["dirty"]:
-                print(f"  remote directory missing for {r['slot']}")
+        dfp = usage.get("df_parsed", {})
+        if dfp.get("total_kb"):
+            pct = dfp.get("use_pct","")
+            total_h = _humanize_kb(dfp["total_kb"])
+            used_h = _humanize_kb(dfp["used_kb"])
+            avail_h = _humanize_kb(dfp["avail_kb"])
+            mount = dfp.get("mount","/sandbox")
+            print(f"PVC: {pct} used ({used_h} / {total_h}, {avail_h} free) — {mount}")
+        elif usage.get("df"):
+            print(f"PVC: {usage['df']}")
+        if usage.get("du_size"):
+            print(f"work: {usage['du_size']}")
+        elif usage.get("du"):
+            print(f"work: {usage['du']}")
+        if rows:
+            hdr_slot="SLOT"; hdr_branch="BRANCH"; hdr_ahead="AHEAD"; hdr_behind="BEHIND"; hdr_status="STATUS"
+            print(f"{hdr_slot.ljust(18)}{hdr_branch.ljust(12)}{hdr_ahead.rjust(6)}  {hdr_behind.rjust(6)}  {hdr_status}")
+            for r in rows:
+                ahead_str = "?" if r["ahead"] is None else str(r["ahead"])
+                status = r["dirty"]
+                print(f"{r['slot'].ljust(18)}{r['branch'].ljust(12)}{ahead_str.rjust(6)}  {str(r['behind']).rjust(6)}  {status}")
+                if "remote directory missing" in r["dirty"]:
+                    print(f"  remote directory missing for {r['slot']}")
     return 0
 
 def cmd_rm(args, state_dir: Path):
