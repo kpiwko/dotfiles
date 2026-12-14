@@ -909,11 +909,9 @@ def cmd_pull(args, state_dir: Path):
         base_or_last = entry.get("last_pulled_sandbox_oid") or entry.get("last_pulled_oid") or entry.get("base_oid") or entry.get("last_pushed_oid") or info.head_oid
         anc = client.exec(sandbox_name, ["sh","-c",'git -C "$1" merge-base --is-ancestor "$2" HEAD',"_",str(dest_path),base_or_last])
         resigned_host_pre = bool(last_pulled_sb and entry.get("last_pulled_oid") and last_pulled_sb != entry.get("last_pulled_oid"))
-        if resigned_host_pre and sb_head != info.head_oid and sb_head != last_pulled_sb:
+        resigned_case = resigned_host_pre and sb_head != info.head_oid and sb_head != last_pulled_sb
+        if resigned_case:
             bundle_spec = f"{last_pulled_sb}..refs/heads/{expected_branch}"
-            os.environ["_SANDBOX_SYNC_LAST_PULLED_SB"] = last_pulled_sb
-            if getattr(args, "sign", False):
-                os.environ["_SANDBOX_SYNC_WANT_SIGN"] = "1"
         elif anc.returncode==0:
             bundle_spec = f"{base_or_last}..refs/heads/{expected_branch}"
         else:
@@ -927,6 +925,41 @@ def cmd_pull(args, state_dir: Path):
                 print(r.stderr, file=sys.stderr); return 1
             bundle_local = client.download_file(sandbox_name, tmp_bundle_remote, tmpdir)
             pre_pull_oid = info.head_oid
+            if resigned_case:
+                safe = slugify_safe(slot)
+                tmp_ref = f"refs/sandbox-incoming/{safe}"
+                try:
+                    r2 = subprocess.run(["git","-C",str(info.worktree_root),"-c","transfer.fsckObjects=true","-c","fetch.fsckObjects=true","-c","core.hooksPath=/dev/null","fetch","--no-tags","--no-recurse-submodules",str(bundle_local),f"refs/heads/{expected_branch}:{tmp_ref}"], capture_output=True, text=True)
+                    if r2.returncode!=0:
+                        print(r2.stderr, file=sys.stderr); return 1
+                    rv = subprocess.run(["git","-C",str(info.worktree_root),"bundle","verify",str(bundle_local)], capture_output=True, text=True)
+                    if rv.returncode!=0:
+                        print(rv.stderr, file=sys.stderr); return 1
+                    old_host = pre_pull_oid
+                    rebase_cmd = ["git","-C",str(info.worktree_root),"-c","core.hooksPath=/dev/null","rebase","--onto",old_host,last_pulled_sb,tmp_ref]
+                    if getattr(args,"sign",False):
+                        rebase_cmd.insert(5, "--gpg-sign")
+                    rb = subprocess.run(rebase_cmd, capture_output=True, text=True)
+                    if rb.returncode!=0:
+                        subprocess.run(["git","-C",str(info.worktree_root),"rebase","--abort"], capture_output=True)
+                        print(rb.stderr, file=sys.stderr); return 1
+                    audit_incoming_tree(info.worktree_root, old_host, tmp_ref, getattr(args,"allow_submodules",False))
+                    r2 = subprocess.run(["git","-C",str(info.worktree_root),"-c","core.hooksPath=/dev/null","merge","--ff-only",tmp_ref], capture_output=True, text=True)
+                    if r2.returncode!=0:
+                        print(r2.stderr, file=sys.stderr); return 1
+                    new_host = subprocess.run(["git","-C",str(info.worktree_root),"rev-parse","HEAD"], capture_output=True, text=True).stdout.strip()
+                    cnt = int(subprocess.run(["git","-C",str(info.worktree_root),"rev-list","--count",f"{old_host}..{new_host}"], capture_output=True, text=True).stdout.strip() or "0")
+                    if getattr(args,"sign",False) and cnt>0:
+                        print(f"{slot}: signed {cnt} commits (rebase --onto)", file=sys.stderr)
+                finally:
+                    subprocess.run(["git","-C",str(info.worktree_root),"update-ref","-d",tmp_ref], capture_output=True)
+                if cnt>0:
+                    data["repos"][slot]["last_pulled_sandbox_oid"]=sb_head
+                    data["repos"][slot]["last_pulled_oid"]=new_host
+                    data["repos"][slot]["pulled_at"]=_utc_now()
+                    store.save(sandbox_name, data)
+                print(f"{slot}: pulled {cnt} commits")
+                continue
             resigned_host = bool(last_pulled_sb and entry.get("last_pulled_oid") and last_pulled_sb != entry.get("last_pulled_oid"))
             cnt, log = verify_and_apply_bundle(info.worktree_root, expected_branch, sb_head, slot, bundle_local, allow_submodules=getattr(args,"allow_submodules",False), max_bundle_mb=_max_bundle_mb(), resigned_host=resigned_host)
             if getattr(args,"sign",False) and cnt>0:
