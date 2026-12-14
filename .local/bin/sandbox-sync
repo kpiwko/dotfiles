@@ -457,7 +457,7 @@ def cmd_push(args, state_dir: Path):
         probe = remote_repo_probe(client, sandbox_name, str(dest_path))
         exists = probe["exists"]
         if exists and not args.update:
-            print(f"error: slot {slot} exists, use --update or --dest", file=sys.stderr)
+            print(f"error: slot '{slot}' already exists — use --update to refresh or --dest NAME for a new slot", file=sys.stderr)
             return 1
         mode = "fresh" if not exists else ("force-reset" if args.force_reset else "update")
         if exists and args.update:
