@@ -96,7 +96,7 @@ The default name is `opencode-dev`; use `--name` for a second sandbox:
 3. **Creates** from a digest-pinned image:
 
    ```text
-   ghcr.io/kpiwko/opencode-sandbox@sha256:200e2bb3be82c0c980901c97f6365bf748ade23c4aa2855c31efff71225b1eaf
+   ghcr.io/kpiwko/opencode-sandbox@sha256:0e3426090c9c25131105966a8bf84d730ea43f5a57a85cc891d5c3154300bffe
    ```
 
    Pinned by digest, never by tag: a retagged image could move the binary path
@@ -439,7 +439,7 @@ and then fails to resolve any model — verified in a live sandbox.
 
 | Property | Value |
 | --- | --- |
-| Image | `ghcr.io/kpiwko/opencode-sandbox@sha256:200e2bb3be82c0c980901c97f6365bf748ade23c4aa2855c31efff71225b1eaf` |
+| Image | `ghcr.io/kpiwko/opencode-sandbox@sha256:0e3426090c9c25131105966a8bf84d730ea43f5a57a85cc891d5c3154300bffe` |
 | Base | Red Hat UBI9 (`registry.access.redhat.com/ubi9/ubi`), pinned by digest |
 | OpenCode | `2.5.1`, installed at `/usr/local/bin/opencode` |
 | OTEL plugin | `2.1.0`, baked in at `/usr/local/share/opencode/plugins/opencode-plugin-otel` |
