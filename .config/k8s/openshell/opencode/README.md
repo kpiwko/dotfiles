@@ -260,10 +260,16 @@ Verified in a live run on 2026-12-11 against the devcluster gateway (recreated `
 
 Verified offline Stage 3 (2026-12-11): `bash -n create-sandbox.sh`, `py_compile sandbox-sync`, `pytest --binary sandbox-sync` and `--binary zos` all pass; `sandbox-sync push/pull --sign/status/list/rm` + `zos --work/--repo/--here` verified via offline fake-openshell harness.
 
-Still unverified (pending Task 6 live cluster):
+Verified Stage 3 live (2026-12-11) against `opencode-stage2` (`devcluster-k8s` / `https://127.0.0.1:17910`, `sha256:200e2bb3be82c0c980901c97f6365bf748ade23c4aa2855c31efff71225b1eaf`, isolated `SANDBOX_SYNC_STATE_DIR`, disposable scratch repos under `/private/var/folders/9m/5dhpkvg51750wz6ypg9nz25m0000gn/T/opencode/stage3-live-verify`):
 
-- **Stage 3 live end-to-end `sandbox-sync` + `zos --here`/`--work` round-trip** against `opencode-stage2` (push multi-repo, in-sandbox commits, pull --sign, status/rm) remains unverified until Task 6 runs on the live gateway.
+- **Multi-repo `sandbox-sync push`.** Two scratch repos (`alpha`/`beta`, `feat/stage3-alpha`/`feat/stage3-beta`) pushed to `/sandbox/work/stage3-alpha` and `/sandbox/work/stage3-beta` as standalone git dirs (not symlinks); sandbox `git config` verified `core.hookspath=/dev/null`, `commit.gpgsign=false`, `user.name`/`user.email` present, zero remote URLs, zero `/Users/kpiwko` host paths; `refs/remotes/origin/main` resolvable offline; zero `.bundle` left in `/sandbox/.cache/sandbox-sync/`.
+- **In-sandbox commit + egress deny + `status` + `zos`.** `sandbox.txt` committed in `stage3-alpha`; `git ls-remote https://github.com/kpiwko/dotfiles.git` failed (exit 128, egress denied); `sandbox-sync status --json` showed `stage3-alpha ahead==1` with `df`/`du` PVC usage; `zos --here --print-layout` from `wt-alpha` targeted `/sandbox/work/stage3-alpha`; `zos --work --print-layout` targeted `/sandbox/work`.
+- **`pull --sign` + repeat no-op + clean `push --update`.** `sandbox-sync pull --sign` landed commit with `-----BEGIN SSH SIGNATURE-----` (ed25519), zero bundles; repeat `pull` returned `already up to date`; `push --update` (without `--force-reset`) synced signed host HEAD to sandbox (HEAD match via clean reset note).
+- **`rm` safety + cleanup.** `rm --dest stage3-beta` refused without `--force` (unpulled commit); `rm --dest stage3-alpha` and `rm --dest stage3-beta --force` removed slots; `/sandbox/work/stage3-*` absent; host scratch dir deleted.
 
+Still unverified:
+
+- **Interactive Zellij attach** (`zos` without `--print-layout`) and **Stage 4 MCPs** remain unverified/deferred.
 
 - **Duplicate-name create behaviour.** The CLI's own response to an existing
   name has not been exercised; the wrapper's `sandbox get` pre-check is what
