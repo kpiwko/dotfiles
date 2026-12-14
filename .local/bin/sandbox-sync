@@ -763,8 +763,12 @@ def verify_and_apply_bundle(
                 if not base_for_rebase:
                     base_for_rebase = os.environ.get("_SANDBOX_SYNC_LAST_PULLED_SB", "")
                 if base_for_rebase:
-                    rb = subprocess.run(
-                        ["git", "-C", str(host_worktree), "-c", "core.hooksPath=/dev/null", "rebase", "--onto", old_head, base_for_rebase, tmp_ref],
+                    want_sign = os.environ.get("_SANDBOX_SYNC_WANT_SIGN") == "1"
+                    rebase_cmd = ["git", "-C", str(host_worktree), "-c", "core.hooksPath=/dev/null", "rebase", "--onto", old_head, base_for_rebase]
+                    if want_sign:
+                        rebase_cmd.insert(5, "--gpg-sign")
+                    rebase_cmd.append(tmp_ref)
+                    rb = subprocess.run(rebase_cmd,
                         capture_output=True, text=True,
                     )
                     if rb.returncode != 0:
@@ -906,8 +910,10 @@ def cmd_pull(args, state_dir: Path):
         anc = client.exec(sandbox_name, ["sh","-c",'git -C "$1" merge-base --is-ancestor "$2" HEAD',"_",str(dest_path),base_or_last])
         resigned_host_pre = bool(last_pulled_sb and entry.get("last_pulled_oid") and last_pulled_sb != entry.get("last_pulled_oid"))
         if resigned_host_pre and sb_head != info.head_oid and sb_head != last_pulled_sb:
-            bundle_spec = f"refs/heads/{expected_branch}"
+            bundle_spec = f"{last_pulled_sb}..refs/heads/{expected_branch}"
             os.environ["_SANDBOX_SYNC_LAST_PULLED_SB"] = last_pulled_sb
+            if getattr(args, "sign", False):
+                os.environ["_SANDBOX_SYNC_WANT_SIGN"] = "1"
         elif anc.returncode==0:
             bundle_spec = f"{base_or_last}..refs/heads/{expected_branch}"
         else:
