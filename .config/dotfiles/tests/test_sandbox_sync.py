@@ -845,4 +845,4 @@ def test_status_ahead_accurate_when_host_advances_after_push(tmp_path: Path) -> 
     r2=subprocess.run([str(BIN),"status","opencode-stage2","--json"], capture_output=True, text=True, env=env)
     assert json.loads(r2.stdout)["repos"][0]["ahead"] is None
     r3=subprocess.run([str(BIN),"status","opencode-stage2"], capture_output=True, text=True, env=env)
-    assert "ahead=?" in r3.stdout
+    assert "?" in r3.stdout and "BEHIND" in r3.stdout

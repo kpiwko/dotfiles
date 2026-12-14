@@ -376,6 +376,8 @@ Multi-repo single-sandbox: `/sandbox/work/repo-a`, `/sandbox/work/repo-b`, `/san
 
 Inside `/sandbox` the git config sets `commit.gpgsign = false` and `tag.gpgsign = false`; zero signing keys ever enter the sandbox. By default `sandbox-sync pull` is `--ff-only` and preserves the unsigned sandbox commits. If the host has `commit.gpgsign=true`, `pull` prints a note reminding the operator. Use `pull --sign` to sign the newly pulled commits on the host via `git rebase --gpg-sign --force-rebase` while tracking `last_pulled_sandbox_oid` separately from `last_pulled_oid`. After `sandbox-sync pull --sign` rewrites host commits with SSH signatures, run `sandbox-sync push --update` (which detects 0 unpulled sandbox commits and updates cleanly without `--force-reset`) before making or pulling additional sandbox commits.
 
+Verifying SSH signatures (`git log --show-signature`) requires `gpg.ssh.allowedSignersFile`: `git config gpg.ssh.allowedSignersFile ~/.config/git/allowed_signers` containing `<email> <ssh-pubkey>`. Without it `gpg.ssh.allowedSignersFile needs to be configured` is expected — signing still succeeded, only verification needs the file.
+
 ### Host-side outbound verification boundary (7 stages)
 
 Every outbound `pull` bundle is verified on the host before any fast-forward:
