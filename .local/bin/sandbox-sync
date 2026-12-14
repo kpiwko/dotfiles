@@ -938,15 +938,24 @@ def cmd_pull(args, state_dir: Path):
                     old_host = pre_pull_oid
                     rebase_cmd = ["git","-C",str(info.worktree_root),"-c","core.hooksPath=/dev/null","rebase","--onto",old_host,last_pulled_sb,tmp_ref]
                     if getattr(args,"sign",False):
-                        rebase_cmd.insert(5, "--gpg-sign")
+                        idx = rebase_cmd.index("rebase") + 1
+                        rebase_cmd.insert(idx, "--gpg-sign")
                     rb = subprocess.run(rebase_cmd, capture_output=True, text=True)
                     if rb.returncode!=0:
                         subprocess.run(["git","-C",str(info.worktree_root),"rebase","--abort"], capture_output=True)
                         print(rb.stderr, file=sys.stderr); return 1
+                    # After rebase --onto, tmp_ref is refs/sandbox-incoming/* (not a branch) so git may leave HEAD detached and tmp_ref stale. Capture new HEAD and update tmp_ref explicitly.
+                    new_tmp_oid = subprocess.run(["git","-C",str(info.worktree_root),"rev-parse","HEAD"], capture_output=True, text=True).stdout.strip()
+                    if new_tmp_oid:
+                        subprocess.run(["git","-C",str(info.worktree_root),"update-ref",tmp_ref,new_tmp_oid], capture_output=True)
+                        subprocess.run(["git","-C",str(info.worktree_root),"checkout",info.branch], capture_output=True, text=True)
                     audit_incoming_tree(info.worktree_root, old_host, tmp_ref, getattr(args,"allow_submodules",False))
                     r2 = subprocess.run(["git","-C",str(info.worktree_root),"-c","core.hooksPath=/dev/null","merge","--ff-only",tmp_ref], capture_output=True, text=True)
                     if r2.returncode!=0:
-                        print(r2.stderr, file=sys.stderr); return 1
+                        # fallback: reset --hard to rebased tip (ff-only can fail if merge-base stale)
+                        r2b = subprocess.run(["git","-C",str(info.worktree_root),"reset","--hard",new_tmp_oid or tmp_ref], capture_output=True, text=True)
+                        if r2b.returncode!=0:
+                            print(r2.stderr, file=sys.stderr); return 1
                     new_host = subprocess.run(["git","-C",str(info.worktree_root),"rev-parse","HEAD"], capture_output=True, text=True).stdout.strip()
                     cnt = int(subprocess.run(["git","-C",str(info.worktree_root),"rev-list","--count",f"{old_host}..{new_host}"], capture_output=True, text=True).stdout.strip() or "0")
                     if getattr(args,"sign",False) and cnt>0:
