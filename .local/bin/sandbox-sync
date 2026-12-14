@@ -817,7 +817,10 @@ def cmd_pull(args, state_dir: Path):
         sb_head = probe.get("head","") or ""
         last_pulled_sb = entry.get("last_pulled_sandbox_oid","")
         if sb_head == info.head_oid or (last_pulled_sb and sb_head == last_pulled_sb):
-            print(f"{slot}: already up to date")
+            if getattr(args,"sign",False):
+                print(f"{slot}: already up to date (no sandbox commits to sign — for local worktree commits, run `git rebase --gpg-sign --force-rebase <base>` directly)")
+            else:
+                print(f"{slot}: already up to date")
             if getattr(args,"sign",False):
                 base_oid = entry.get("base_oid","")
                 if base_oid:

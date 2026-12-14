@@ -166,7 +166,11 @@ openshell -g devcluster-k8s --gateway-endpoint "${OPENSHELL_GATEWAY_ENDPOINT:-ht
 ```
 
 The upload step in the fresh `create-sandbox.sh` run then ships the edited file.
-The wrapper never reconfigures a sandbox it did not create in the same run.
+The wrapper never reconfigures a sandbox it did not create in the same run. After editing any file under `config/` (e.g. `cli.json` `tips: false`), either recreate the sandbox or re-upload the file (`openshell sandbox upload -n <name> config/cli.json /sandbox/.config/opencode/cli.json --no-git-ignore`) and restart opencode inside the sandbox.
+
+### Interactive tools (`tig`, `delta`)
+
+`zos` allocates a tty (`sandbox exec --tty --workdir`) so `tig status` and other interactive tools work in the zos shell pane. A bare `openshell sandbox exec -n <name> -- tig` without `--tty` fails with "Failed to open tty". Always use `openshell sandbox exec --tty -n <name> -- tig` (and `TERM=xterm-256color` if colours are wrong).
 
 ## Telemetry
 
@@ -391,6 +395,8 @@ Multi-repo single-sandbox: `/sandbox/work/repo-a`, `/sandbox/work/repo-b`, `/san
 ### Host-side SSH commit signing
 
 Inside `/sandbox` the git config sets `commit.gpgsign = false` and `tag.gpgsign = false`; zero signing keys ever enter the sandbox. By default `sandbox-sync pull` is `--ff-only` and preserves the unsigned sandbox commits. If the host has `commit.gpgsign=true`, `pull` prints a note reminding the operator. Use `pull --sign` to sign the newly pulled commits on the host via `git rebase --gpg-sign --force-rebase` while tracking `last_pulled_sandbox_oid` separately from `last_pulled_oid`. After `sandbox-sync pull --sign` rewrites host commits with SSH signatures, run `sandbox-sync push --update` (which detects 0 unpulled sandbox commits and updates cleanly without `--force-reset`) before making or pulling additional sandbox commits.
+
+`pull --sign` only signs commits that originated in the sandbox and were pulled on this host. If you committed directly in the host worktree (not in `/sandbox`), there are no sandbox commits to sign and `pull --sign` correctly reports "already up to date" — sign local commits with `git rebase --gpg-sign --force-rebase <base>` (or `git rebase --exec 'git commit --amend --no-edit -S'`) instead. After `pull --sign`, run `push --update` to sync the rewritten signed host HEAD back to the sandbox.
 
 Verifying SSH signatures (`git log --show-signature`) requires `gpg.ssh.allowedSignersFile`: `git config gpg.ssh.allowedSignersFile ~/.config/git/allowed_signers` containing `<email> <ssh-pubkey>`. Without it `gpg.ssh.allowedSignersFile needs to be configured` is expected — signing still succeeded, only verification needs the file.
 

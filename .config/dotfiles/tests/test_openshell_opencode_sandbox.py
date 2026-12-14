@@ -144,7 +144,7 @@ SENTINEL_KEY = "sk-agentgateway-sentinel-2f9c1d7b4a"
 
 IMAGE = (
     "ghcr.io/kpiwko/opencode-sandbox@sha256:"
-    "200e2bb3be82c0c980901c97f6365bf748ade23c4aa2855c31efff71225b1eaf"
+    "0e3426090c9c25131105966a8bf84d730ea43f5a57a85cc891d5c3154300bffe"
 )
 
 
@@ -830,6 +830,7 @@ def test_sandbox_cli_json_valid_and_matches_contract():
     assert data["mouse"] is True
     assert data["highlights"] is False
     assert data["prompt"]["hints"] is False
+    assert data["tips"] is False
     raw = p.read_text()
     assert "/Users/" not in raw
     low = raw.lower()
