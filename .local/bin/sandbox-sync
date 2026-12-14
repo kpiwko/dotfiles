@@ -935,7 +935,8 @@ def cmd_status(args, state_dir: Path):
         if phase: print(f"sandbox {sandbox_name}: phase {phase}")
         if usage: print(f"usage: {usage}")
         for r in rows:
-            print(f"{r['slot']} {r['branch']} ahead={"?" if r["ahead"] is None else r["ahead"]} behind={r["behind"]} {r["dirty"]}")
+            ahead_str = "?" if r["ahead"] is None else str(r["ahead"])
+            print(f"{r['slot']} {r['branch']} ahead={ahead_str} behind={r['behind']} {r['dirty']}")
             if "remote directory missing" in r["dirty"]:
                 print(f"  remote directory missing for {r['slot']}")
     return 0
