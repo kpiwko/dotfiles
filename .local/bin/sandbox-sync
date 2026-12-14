@@ -191,11 +191,25 @@ class StateStore:
     def _path(self, sandbox: str) -> Path:
         return self.sandboxes_dir / f"{sandbox}.json"
 
+    @staticmethod
+    def _repair_oid(v: str) -> str:
+        if not isinstance(v, str) or not v:
+            return v
+        if "--end-of-options" in v or "\n" in v:
+            v = v.splitlines()[-1].strip()
+        return v
+
     def load(self, sandbox: str) -> dict:
         p = self._path(sandbox)
         if not p.is_file():
             return {"schema_version": 1, "sandbox": sandbox, "gateway_name": "", "gateway_endpoint": "", "repos": {}}
-        return json.loads(p.read_text())
+        data = json.loads(p.read_text())
+        # migrate poisoned oids
+        for slot, entry in data.get("repos", {}).items():
+            for key in ("base_oid", "last_pushed_oid", "last_pulled_oid", "last_pulled_sandbox_oid"):
+                if key in entry and entry[key]:
+                    entry[key] = self._repair_oid(entry[key])
+        return data
 
     def save(self, sandbox: str, data: dict) -> None:
         self.sandboxes_dir.mkdir(parents=True, exist_ok=True)
@@ -351,7 +365,7 @@ def resolve_base_ref(worktree: Path, requested_base: str | None = None):
         return r.returncode==0
     def oid(ref):
         r = subprocess.run(["git","-C",str(worktree),"rev-parse","--end-of-options",ref], capture_output=True, text=True)
-        return r.stdout.strip()
+        return r.stdout.strip().splitlines()[-1].strip() if r.stdout.strip() else ""
     candidates=[]
     if requested_base:
         candidates.append(requested_base)
@@ -427,8 +441,14 @@ def cmd_push(args, state_dir: Path):
         validate_slot(slot)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr); return 1
-    # resolve base
+    # resolve base - strip poisoned flag if present
     full_ref, short_name, base_oid = resolve_base_ref(info.worktree_root, args.base)
+    # Fix 1: strip poisoned base_oid (may contain --end-of-options)
+    if base_oid:
+        base_oid = base_oid.splitlines()[-1].strip()
+    if not re.match(r'^[0-9a-f]{40}$', base_oid):
+        print(f"error: invalid base_oid {base_oid!r}: expected 40-char hex (may be poisoned with --end-of-options)", file=sys.stderr)
+        return 1
     git_name, git_email = resolve_sandbox_git_identity(info.worktree_root)
     sandbox_name = args.sandbox or os.environ.get("OPENSHELL_SANDBOX_NAME","opencode-dev")
     try:
@@ -824,7 +844,10 @@ def cmd_pull(args, state_dir: Path):
             if getattr(args,"sign",False):
                 base_oid = entry.get("base_oid","") or entry.get("last_pushed_oid","")
                 if base_oid:
-                    # count unsigned commits since base
+                    base_oid = base_oid.splitlines()[-1].strip()
+                    if not re.match(r'^[0-9a-f]{40}$', base_oid):
+                        print(f"error: invalid base_oid {base_oid!r} for slot {slot}: expected 40-char hex", file=sys.stderr)
+                        return 1
                     cnt_before = subprocess.run(["git","-C",str(info.worktree_root),"rev-list","--count",f"{base_oid}..HEAD"], capture_output=True, text=True).stdout.strip() or "0"
                     gp = subprocess.run(["git","-C",str(info.worktree_root),"log","--format=%G?","--no-merges",f"{base_oid}..HEAD"], capture_output=True, text=True).stdout
                     if "N" in gp or "U" in gp or "B" in gp:
@@ -832,6 +855,10 @@ def cmd_pull(args, state_dir: Path):
                         if r.returncode!=0:
                             subprocess.run(["git","-C",str(info.worktree_root),"rebase","--abort"], capture_output=True)
                             print(r.stderr, file=sys.stderr); return 1
+                        if r.stdout.strip():
+                            print(r.stdout.strip(), file=sys.stderr)
+                        if r.stderr.strip():
+                            print(r.stderr.strip(), file=sys.stderr)
                         new_head = subprocess.run(["git","-C",str(info.worktree_root),"rev-parse","HEAD"], capture_output=True, text=True).stdout.strip()
                         data["repos"][slot]["last_pulled_oid"]=new_head
                         store.save(sandbox_name, data)
