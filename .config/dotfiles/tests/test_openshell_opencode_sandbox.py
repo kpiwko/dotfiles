@@ -1039,6 +1039,13 @@ def test_readme_documents_stage2_parity_and_boundaries():
     assert "orchestrator" in verified
     assert "sandbox stop" in verified
     assert "unverified" in verified.lower()
+def test_readme_extras_include_tig_and_delta():
+    readme = _stage_readme()
+    assert "tig" in readme.lower()
+    assert "delta" in readme.lower()
+    assert "git-delta" in readme.lower() or "delta" in readme.lower()
+
+
 def test_sandbox_agent_bodies_are_substantive():
     for f in [CONFIG_DIR/"AGENTS.md"] + list((CONFIG_DIR/"agents").glob("*.md")):
         t = f.read_text()

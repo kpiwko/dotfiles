@@ -254,7 +254,7 @@ Verified in a live run on 2026-12-11 against the devcluster gateway (recreated `
 
 - **All 10 regular files uploaded** (including `cli.json` with `highlights: false`, `prompt.hints: false`).
 - **User identity.** `id -un` is `openshell` (`uid=10001(openshell)`), zero `cannot find name for user ID` warning.
-- **Installed tools.** `opencode v2.5.1`, `zsh 5.8`, `git 2.52.1`, `gh 2.107.0`, `glab 1.138.0`, `pytest 9.2.0`.
+- **Installed tools.** `opencode v2.5.1`, `zsh 5.8`, `git 2.52.1`, `gh 2.107.0`, `glab 1.138.0`, `tig 2.5.12` (distro package, version approximate), `delta 0.23.0`, `pytest 9.2.0`.
 - **Native shell.** `openshell sandbox exec --tty --workdir /sandbox --env SHELL=/bin/zsh --env "PS1=[openshell:opencode-stage2] %~ %# " -- zsh -f` verified (`SHELL=/bin/zsh`, `ZSH=5.8`, `PROMPT` populated from `PS1`).
 - **Inference & deny-by-default.** `> orchestrator · architect` → `ready` and `curl https://registry.npmjs.org` exit `7` re-verified on `2.5.1`.
 
@@ -445,7 +445,7 @@ and then fails to resolve any model — verified in a live sandbox.
 | OTEL plugin | `2.1.0`, baked in at `/usr/local/share/opencode/plugins/opencode-plugin-otel` |
 | Workdir | `/sandbox`; the image declares `USER sandbox` (uid 998) for native runs |
 | Platforms | `linux/amd64`, `linux/arm64` |
-| Extras | `pytest` (9.2.0), `zsh` (5.8), `git` (2.52.1), `gh` (2.107.0), `glab` (1.138.0) (gh/glab carry zero credentials and zero egress under Stage 2 `sandbox-policy.yaml`) |
+| Extras | `pytest` (9.2.0), `zsh` (5.8), `git` (2.52.1), `gh` (2.107.0), `glab` (1.138.0), `tig` (2.5.12, distro package, version approximate), `delta` (0.23.0) (gh/glab carry zero credentials and zero egress under Stage 2 `sandbox-policy.yaml`) |
 
 One surprise worth knowing when debugging: OpenShell does **not** run the image as
 its declared user. In a live sandbox `id -u` is `10001`, not `998`, and OpenCode

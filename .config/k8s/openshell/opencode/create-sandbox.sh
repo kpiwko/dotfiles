@@ -17,6 +17,8 @@
 # create, upload the OpenCode config (every run, so edits are never stale),
 # verify the OpenCode binary sits at the path the policy pins.
 #
+# Image tools: pytest, zsh, git, gh, glab, tig, delta (git-delta).
+#
 # Usage: create-sandbox.sh [--name NAME] [--gateway-endpoint URL]
 set -euo pipefail
 
