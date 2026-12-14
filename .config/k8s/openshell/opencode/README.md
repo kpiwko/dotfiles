@@ -338,6 +338,22 @@ calling shell (`set -a; . ~/.config/k8s/.env; set +a`). The wrapper cannot read 
 from anywhere else, and stops before touching the cluster.
 
 
+### Quickstart
+
+> After `sandbox-git start-worktree` you must `cd`/`wt` into the new worktree — the current shell stays in the old directory.
+
+```text
+# 1. create worktree
+sandbox-git start-worktree feat/my-feature
+wt feat/my-feature
+
+# 2. sync (auto slot from repo path)
+sandbox-sync push opencode-dev
+
+# 3. pull back
+sandbox-sync pull opencode-dev
+```
+
 ## Repository workflow (Stage 3: sandbox-sync)
 
 Host linked worktrees (`~/devel/.worktrees/<rel-repo-path>/<branch-slug>` via `sandbox-git start-worktree`) remain the isolation and publication layer. `sandbox-sync` syncs committed branches as standalone repos under `/sandbox/work/<slot>` via `git bundle` over `openshell sandbox upload/download/exec`.
