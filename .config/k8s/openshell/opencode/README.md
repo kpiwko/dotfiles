@@ -398,6 +398,8 @@ Inside `/sandbox` the git config sets `commit.gpgsign = false` and `tag.gpgsign 
 
 `pull --sign` only signs commits that originated in the sandbox and were pulled on this host. If you committed directly in the host worktree (not in `/sandbox`), there are no sandbox commits to sign and `pull --sign` correctly reports "already up to date" — sign local commits with `git rebase --gpg-sign --force-rebase <base>` (or `git rebase --exec 'git commit --amend --no-edit -S'`) instead. After `pull --sign`, run `push --update` to sync the rewritten signed host HEAD back to the sandbox.
 
+If additional sandbox commits were created after `pull --sign` but before `push --update` (host: `A → B'`, sandbox: `A → B → C`), `pull` no longer blocks with “non-fast-forward after --sign”. It incrementally pulls the remaining sandbox commits by fetching `last_pulled_sandbox_oid..HEAD` as a bundle and replaying them onto the signed host via `git rebase --onto HEAD <last_pulled_sandbox_oid> <incoming>` (then audit + ff-merge), preserving `C` instead of dropping it. `push --update` remains the clean-sync path when no unpulled commits exist.
+
 Verifying SSH signatures (`git log --show-signature`) requires `gpg.ssh.allowedSignersFile`: `git config gpg.ssh.allowedSignersFile ~/.config/git/allowed_signers` containing `<email> <ssh-pubkey>`. Without it `gpg.ssh.allowedSignersFile needs to be configured` is expected — signing still succeeded, only verification needs the file.
 
 ### Host-side outbound verification boundary (7 stages)
