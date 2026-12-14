@@ -822,8 +822,10 @@ def cmd_pull(args, state_dir: Path):
             else:
                 print(f"{slot}: already up to date")
             if getattr(args,"sign",False):
-                base_oid = entry.get("base_oid","")
+                base_oid = entry.get("base_oid","") or entry.get("last_pushed_oid","")
                 if base_oid:
+                    # count unsigned commits since base
+                    cnt_before = subprocess.run(["git","-C",str(info.worktree_root),"rev-list","--count",f"{base_oid}..HEAD"], capture_output=True, text=True).stdout.strip() or "0"
                     gp = subprocess.run(["git","-C",str(info.worktree_root),"log","--format=%G?","--no-merges",f"{base_oid}..HEAD"], capture_output=True, text=True).stdout
                     if "N" in gp or "U" in gp or "B" in gp:
                         r = subprocess.run(["git","-C",str(info.worktree_root),"-c","core.hooksPath=/dev/null","rebase","--gpg-sign","--force-rebase",base_oid], capture_output=True, text=True)
@@ -833,6 +835,11 @@ def cmd_pull(args, state_dir: Path):
                         new_head = subprocess.run(["git","-C",str(info.worktree_root),"rev-parse","HEAD"], capture_output=True, text=True).stdout.strip()
                         data["repos"][slot]["last_pulled_oid"]=new_head
                         store.save(sandbox_name, data)
+                        print(f"{slot}: signed {cnt_before} commits", file=sys.stderr)
+                    else:
+                        print(f"{slot}: already signed", file=sys.stderr)
+                else:
+                    print(f"warning: no base_oid for {slot}, cannot sign", file=sys.stderr)
             else:
                 gp_cfg = subprocess.run(["git","-C",str(info.worktree_root),"config","--type=bool","--get","commit.gpgsign"], capture_output=True, text=True)
                 if gp_cfg.stdout.strip()=="true":
@@ -863,6 +870,7 @@ def cmd_pull(args, state_dir: Path):
                 new_host_head = subprocess.run(["git","-C",str(info.worktree_root),"rev-parse","HEAD"], capture_output=True, text=True).stdout.strip()
                 data["repos"][slot]["last_pulled_sandbox_oid"]=sb_head
                 data["repos"][slot]["last_pulled_oid"]=new_host_head
+                print(f"{slot}: signed {cnt} commits", file=sys.stderr)
             elif cnt>0:
                 data["repos"][slot]["last_pulled_sandbox_oid"]=sb_head
                 data["repos"][slot]["last_pulled_oid"]=sb_head
