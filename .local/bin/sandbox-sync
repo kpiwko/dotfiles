@@ -751,19 +751,49 @@ def verify_and_apply_bundle(
         anc = subprocess.run(["git", "-C", str(host_worktree), "merge-base", "--is-ancestor", old_head, tmp_ref], capture_output=True)
         if anc.returncode != 0:
             if resigned_host:
-                print(
-                    "error: non-fast-forward pull rejected after host '--sign'; "
-                    "run 'sandbox-sync push --update' after '--sign' before making/pulling additional sandbox commits",
-                    file=sys.stderr,
-                )
+                # incremental pull after sign: rebase remaining sandbox commits onto signed host HEAD
+                # tmp_ref history contains last_pulled_sandbox_oid via bundle; use it as onto base
+                # We need the base oid; caller ensures bundle includes it, or we try to find it
+                # Try to extract base from bundle prerequisites or use entry's last_pulled_sandbox_oid
+                # The fetched tmp_ref includes the base; rebase will replay after it
+                # Retrieve base from stored state via env or fallback to old_head's parent logic
+                base_for_rebase = os.environ.get("SANDBOX_SYNC_REBASE_BASE", "")
+                # if verify_and_apply_bundle is called with resigned_host, try to find base via tmp_ref^ history
+                # Use LAST_PULLED_SB env injected by cmd_pull
+                if not base_for_rebase:
+                    base_for_rebase = os.environ.get("_SANDBOX_SYNC_LAST_PULLED_SB", "")
+                if base_for_rebase:
+                    rb = subprocess.run(
+                        ["git", "-C", str(host_worktree), "-c", "core.hooksPath=/dev/null", "rebase", "--onto", old_head, base_for_rebase, tmp_ref],
+                        capture_output=True, text=True,
+                    )
+                    if rb.returncode != 0:
+                        subprocess.run(["git", "-C", str(host_worktree), "rebase", "--abort"], capture_output=True)
+                        print(rb.stderr or "rebase failed after sign", file=sys.stderr)
+                        sys.exit(1)
+                    # after rebase, tmp_ref is moved onto old_head; audit and ff-merge
+                    # the rebased tip is now at tmp_ref (rebase updates the ref we rebased)
+                    audit_incoming_tree(host_worktree, old_head, tmp_ref, allow_submodules)
+                    r = subprocess.run(
+                        ["git", "-C", str(host_worktree), "-c", "core.hooksPath=/dev/null", "merge", "--ff-only", tmp_ref],
+                        capture_output=True, text=True,
+                    )
+                else:
+                    print(
+                        "error: non-fast-forward pull rejected after host '--sign'; "
+                        "run 'sandbox-sync push --update' after '--sign' before making/pulling additional sandbox commits",
+                        file=sys.stderr,
+                    )
+                    sys.exit(1)
             else:
                 print("error: non-fast-forward pull rejected", file=sys.stderr)
-            sys.exit(1)
-        audit_incoming_tree(host_worktree, old_head, tmp_ref, allow_submodules)
-        r = subprocess.run(
-            ["git", "-C", str(host_worktree), "-c", "core.hooksPath=/dev/null", "merge", "--ff-only", tmp_ref],
-            capture_output=True, text=True,
-        )
+                sys.exit(1)
+        else:
+            audit_incoming_tree(host_worktree, old_head, tmp_ref, allow_submodules)
+            r = subprocess.run(
+                ["git", "-C", str(host_worktree), "-c", "core.hooksPath=/dev/null", "merge", "--ff-only", tmp_ref],
+                capture_output=True, text=True,
+            )
         if r.returncode != 0:
             print(r.stderr, file=sys.stderr)
             sys.exit(1)
@@ -874,7 +904,11 @@ def cmd_pull(args, state_dir: Path):
             continue
         base_or_last = entry.get("last_pulled_sandbox_oid") or entry.get("last_pulled_oid") or entry.get("base_oid") or entry.get("last_pushed_oid") or info.head_oid
         anc = client.exec(sandbox_name, ["sh","-c",'git -C "$1" merge-base --is-ancestor "$2" HEAD',"_",str(dest_path),base_or_last])
-        if anc.returncode==0:
+        resigned_host_pre = bool(last_pulled_sb and entry.get("last_pulled_oid") and last_pulled_sb != entry.get("last_pulled_oid"))
+        if resigned_host_pre and sb_head != info.head_oid and sb_head != last_pulled_sb:
+            bundle_spec = f"refs/heads/{expected_branch}"
+            os.environ["_SANDBOX_SYNC_LAST_PULLED_SB"] = last_pulled_sb
+        elif anc.returncode==0:
             bundle_spec = f"{base_or_last}..refs/heads/{expected_branch}"
         else:
             bundle_spec = f"refs/heads/{expected_branch}"
