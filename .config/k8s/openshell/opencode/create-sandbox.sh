@@ -53,7 +53,7 @@ GATEWAY_ENDPOINT="${OPENSHELL_GATEWAY_ENDPOINT:-$GATEWAY_ENDPOINT_DEFAULT}"
 # ships OpenCode 1.x, which drops the V2 `providers` block and cannot resolve a
 # model. To move to a new build, take the digest printed in that repository's
 # workflow summary.
-IMAGE="ghcr.io/kpiwko/opencode-sandbox@sha256:200e2bb3be82c0c980901c97f6365bf748ade23c4aa2855c31efff71225b1eaf"
+IMAGE="ghcr.io/kpiwko/opencode-sandbox@sha256:0e3426090c9c25131105966a8bf84d730ea43f5a57a85cc891d5c3154300bffe"
 # Must equal network_policies.*.binaries[].path in sandbox-policy.yaml.
 OPENCODE_BINARY="/usr/local/bin/opencode"
 
