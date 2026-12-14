@@ -670,7 +670,11 @@ def test_pull_sign_then_repeat_pull_noop_then_push_update_and_post_sign_divergen
     assert subprocess.run([str(BIN),"pull","opencode-stage2","--path",str(wt2),"--sign"], capture_output=True, text=True, env=env2).returncode==0
     (repo2/"b.txt").write_text("b"); subprocess.run(["git","-C",str(repo2),"add","."],check=True); subprocess.run(["git","-C",str(repo2),"commit","-m","b"],check=True)
     r4=subprocess.run([str(BIN),"pull","opencode-stage2","--path",str(wt2)], capture_output=True, text=True, env=env2)
-    assert r4.returncode!=0 and "push --update" in r4.stderr.lower()
+    assert r4.returncode==0 and "pulled 1 commits" in r4.stdout.lower()
+    assert (wt2/"b.txt").read_text()=="b"
+    (repo2/"b.txt").write_text("b-diverged"); subprocess.run(["git","-C",str(repo2),"add","."],check=True); subprocess.run(["git","-C",str(repo2),"commit","--amend","-m","b-diverged"],check=True)
+    r5=subprocess.run([str(BIN),"pull","opencode-stage2","--path",str(wt2)], capture_output=True, text=True, env=env2)
+    assert r5.returncode!=0
 
 def test_pull_rejects_ref_substring_mismatch(tmp_path: Path) -> None:
     pr, wt = init_host_repo_and_worktree(tmp_path/"f5", branch="feat/test")
@@ -846,3 +850,87 @@ def test_status_ahead_accurate_when_host_advances_after_push(tmp_path: Path) -> 
     assert json.loads(r2.stdout)["repos"][0]["ahead"] is None
     r3=subprocess.run([str(BIN),"status","opencode-stage2"], capture_output=True, text=True, env=env)
     assert "?" in r3.stdout and "BEHIND" in r3.stdout
+
+# --- Regression: poisoned base_oid and pull after sign via rebase --onto ---
+def test_state_store_repairs_poisoned_base_oid(tmp_path: Path) -> None:
+    import importlib.util, importlib.machinery, sys as _sys2
+    loader = importlib.machinery.SourceFileLoader("sandbox_sync_poison", str(BIN))
+    spec = importlib.util.spec_from_loader("sandbox_sync_poison", loader)
+    mod = importlib.util.module_from_spec(spec)
+    _sys2.modules[loader.name] = mod
+    loader.exec_module(mod)
+    state_dir = tmp_path / "state_poison"
+    state_dir.mkdir()
+    (state_dir / "sandboxes").mkdir()
+    oid = "a" * 40
+    poisoned = "--end-of-options\n" + oid
+    data = {"schema_version": 1, "sandbox": "opencode-stage2", "gateway_name": "", "gateway_endpoint": "", "repos": {"slot1": {"sandbox_dir": "/sandbox/work/slot1", "host_worktree": "/tmp/wt", "host_primary_repo": "/tmp/primary", "branch": "feat/x", "base_ref": "refs/remotes/origin/main", "base_oid": poisoned, "last_pushed_oid": poisoned, "last_pulled_oid": poisoned, "last_pulled_sandbox_oid": poisoned, "pushed_at": "now", "pulled_at": "now"}}}
+    (state_dir / "sandboxes" / "opencode-stage2.json").write_text(json.dumps(data))
+    store = mod.StateStore(state_dir)
+    loaded = store.load("opencode-stage2")
+    for k in ("base_oid", "last_pushed_oid", "last_pulled_oid", "last_pulled_sandbox_oid"):
+        assert loaded["repos"]["slot1"][k] == oid, f"{k} not repaired"
+
+def test_pull_after_sign_with_remaining_sandbox_commits(tmp_path: Path) -> None:
+    pr, wt = init_host_repo_and_worktree(tmp_path / "psign", branch="feat/psign")
+    sandbox_root = tmp_path / "sandbox_psign"; sandbox_root.mkdir()
+    fake = make_fake_openshell(tmp_path / "fake_psign", phase="Ready")
+    state_dir = tmp_path / "state_psign"
+    env = {**os.environ, "OPENSHELL_BIN": str(fake), "SANDBOX_SYNC_STATE_DIR": str(state_dir), "SANDBOX_SYNC_REMOTE_ROOT": str(sandbox_root)}
+    env.pop("UV_WORKING_DIRECTORY", None); env.pop("UV_PROJECT_ENVIRONMENT", None)
+    assert subprocess.run([str(BIN), "push", "opencode-stage2", "--path", str(wt)], capture_output=True, text=True, env=env).returncode == 0
+    repo = list((sandbox_root / "work").rglob(".git"))[0].parent
+    for name in ("b.txt", "c.txt"):
+        (repo / name).write_text(name)
+        subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-m", name], check=True)
+    r = subprocess.run([str(BIN), "pull", "opencode-stage2", "--path", str(wt)], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr
+    key = tmp_path / "psign_key"
+    subprocess.run(["ssh-keygen", "-t", "ed25519", "-N", "", "-f", str(key)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(wt), "config", "gpg.format", "ssh"], check=True)
+    subprocess.run(["git", "-C", str(wt), "config", "user.signingkey", str(key) + ".pub"], check=True)
+    subprocess.run(["git", "-C", str(wt), "config", "commit.gpgsign", "true"], check=True)
+    j = json.loads((state_dir / "sandboxes" / "opencode-stage2.json").read_text())
+    slot = list(j["repos"].keys())[0]
+    base_oid = j["repos"][slot].get("base_oid") or subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD~2"], capture_output=True, text=True).stdout.strip()
+    r_sign = subprocess.run([str(BIN), "pull", "opencode-stage2", "--path", str(wt), "--sign"], capture_output=True, text=True, env=env)
+    assert r_sign.returncode == 0, r_sign.stderr
+    (repo / "d.txt").write_text("d")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "d"], check=True)
+    r2 = subprocess.run([str(BIN), "pull", "opencode-stage2", "--path", str(wt), "--sign"], capture_output=True, text=True, env=env)
+    assert r2.returncode == 0, r2.stderr
+    assert (wt / "d.txt").read_text() == "d"
+    cnt = int(subprocess.run(["git", "-C", str(wt), "rev-list", "--count", f"{base_oid}..HEAD"], capture_output=True, text=True).stdout.strip() or "0")
+    assert cnt >= 4, f"expected at least 4 commits after rebase-onto, got {cnt}"
+
+def test_rebase_onto_path_covers_sign(tmp_path: Path) -> None:
+    pr, wt = init_host_repo_and_worktree(tmp_path / "rsign", branch="feat/rsign")
+    sandbox_root = tmp_path / "sandbox_rsign"; sandbox_root.mkdir()
+    fake = make_fake_openshell(tmp_path / "fake_rsign", phase="Ready")
+    state_dir = tmp_path / "state_rsign"
+    env = {**os.environ, "OPENSHELL_BIN": str(fake), "SANDBOX_SYNC_STATE_DIR": str(state_dir), "SANDBOX_SYNC_REMOTE_ROOT": str(sandbox_root)}
+    env.pop("UV_WORKING_DIRECTORY", None); env.pop("UV_PROJECT_ENVIRONMENT", None)
+    assert subprocess.run([str(BIN), "push", "opencode-stage2", "--path", str(wt)], capture_output=True, text=True, env=env).returncode == 0
+    repo = list((sandbox_root / "work").rglob(".git"))[0].parent
+    (repo / "a.txt").write_text("a")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "a"], check=True)
+    key = tmp_path / "rsign_key"
+    subprocess.run(["ssh-keygen", "-t", "ed25519", "-N", "", "-f", str(key)], check=True, capture_output=True)
+    allowed_signers = tmp_path / "allowed_signers"
+    allowed_signers.write_text(f"t@t.test {Path(str(key) + '.pub').read_text().strip()}\n")
+    subprocess.run(["git", "-C", str(wt), "config", "gpg.format", "ssh"], check=True)
+    subprocess.run(["git", "-C", str(wt), "config", "user.signingkey", str(key) + ".pub"], check=True)
+    subprocess.run(["git", "-C", str(wt), "config", "gpg.ssh.allowedSignersFile", str(allowed_signers)], check=True)
+    subprocess.run(["git", "-C", str(wt), "config", "commit.gpgsign", "true"], check=True)
+    assert subprocess.run([str(BIN), "pull", "opencode-stage2", "--path", str(wt), "--sign"], capture_output=True, text=True, env=env).returncode == 0
+    (repo / "b.txt").write_text("b")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "b"], check=True)
+    r = subprocess.run([str(BIN), "pull", "opencode-stage2", "--path", str(wt), "--sign"], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr
+    sig = subprocess.run(["git", "-C", str(wt), "log", "--format=%G?", "-1"], capture_output=True, text=True).stdout.strip()
+    assert sig in ("G", "E", "S"), f"expected signed commit, got %G?={sig!r}"
+    assert "signed 1 commits (rebase --onto)" in r.stderr.lower() and "pulled 1 commits" in r.stdout.lower()
