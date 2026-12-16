@@ -318,9 +318,7 @@ def test_use_jira_omits_no_jira(tmp_path):
 
 def test_create_sandbox_no_jira_still_uploads_jira_md():
     # create-sandbox.sh with --no-jira must still upload JIRA.md but skip provider and jira config
-    script = Path(__file__).resolve().parents[4] / ".config/k8s/openshell/opencode/create-sandbox.sh"
-    if not script.exists():
-        script = Path("/Users/kpiwko/.config/k8s/openshell/opencode/create-sandbox.sh")
+    script = Path(__file__).resolve().parents[4] / "k8s/openshell/opencode/create-sandbox.sh"
     text = script.read_text()
     # JIRA.md upload lines should NOT be guarded by JIRA_ENABLED check
     lines = text.splitlines()
