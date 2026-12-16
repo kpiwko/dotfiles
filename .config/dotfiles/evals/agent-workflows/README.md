@@ -48,11 +48,11 @@ Single-case filtering with `-k <case>` (e.g., `-k small-edit`, `-k reviewer_pack
 
 ### Stage 4 sandbox mode
 
-`OpenShellSandbox(use_sandbox_config=True, use_jira=False)` skips Muse-only `staged-config.json`/`--config` and host agent uploads, letting `create-sandbox.sh` upload the real Stage 4 sandbox files (`opencode.json`, `config/AGENTS.md`, `config/JIRA.md`, `config/agents/*.md`) and omits `--model` so each sandbox agent uses its frontmatter model. Default `use_jira=False` passes `--no-jira` so non-Jira suites do not require `$JIRA_CONFIG_FILE`.
+`OpenShellSandbox(use_sandbox_config=True, use_jira=False)` skips Muse-only `staged-config.json`/`--config` and host agent uploads, letting `sandbox-create` upload the real Stage 4 sandbox files (`opencode.json`, `config/AGENTS.md`, `config/JIRA.md`, `config/agents/*.md`) and omits `--model` so each sandbox agent uses its frontmatter model. Default `use_jira=False` passes `--no-jira` so non-Jira suites do not require `$JIRA_CONFIG_FILE`.
 
 ### Isolation
 
-One disposable session-scoped OpenShell sandbox created via `create-sandbox.sh --config` with a Muse-only `opencode.json`. Live `~/.config/opencode/agents/*.md` are staged with only frontmatter `model:` rewritten to `agentgateway/worker` — host files are untouched. Each case runs in a clean per-case `/sandbox/work/<case>` directory. Strict OpenCode 2.4.1 JSONL parsing: an empty or malformed stream raises `TelemetryError`. `sandbox delete` teardown is guaranteed via the session fixture.
+One disposable session-scoped OpenShell sandbox created via `sandbox-create --config` with a Muse-only `opencode.json`. Live `~/.config/opencode/agents/*.md` are staged with only frontmatter `model:` rewritten to `agentgateway/worker` — host files are untouched. Each case runs in a clean per-case `/sandbox/work/<case>` directory. Strict OpenCode 2.4.1 JSONL parsing: an empty or malformed stream raises `TelemetryError`. `sandbox delete` teardown is guaranteed via the session fixture.
 
 ### Clarification
 

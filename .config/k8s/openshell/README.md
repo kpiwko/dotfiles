@@ -228,8 +228,8 @@ is rejected) before any client is configured. Do not set
 [`opencode/`](opencode/) is the first workload stage on this gateway: a
 disposable OpenCode sandbox with deny-by-default egress to AgentGateway and the
 OTEL collector, a digest-pinned image, and an offline-tested create wrapper
-(`opencode/create-sandbox.sh`). Operator procedure, policy editing,
-troubleshooting, and the stage's unverified assumptions are documented in
+(`~/.local/bin/sandbox-create`). Operator procedure, policy editing,
+troubleshooting, and known limitations are documented in
 [`opencode/README.md`](opencode/README.md).
 
 Nothing there is applied by `deploy.sh`. Creating or deleting a sandbox is a
