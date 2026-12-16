@@ -10,6 +10,9 @@ permissions:
   - action: subagent
     resource: "*"
     effect: deny
+  - action: "context7_*"
+    resource: "*"
+    effect: allow
   - action: edit
     resource: "*"
     effect: deny

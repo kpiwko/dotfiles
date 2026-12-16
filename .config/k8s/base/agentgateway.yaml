@@ -28,6 +28,83 @@ frontendPolicies:
 gateways:
   default:
     port: 4000
+  mcp:
+    port: 4001
+routes:
+  - name: mcp-context7
+    gateways: mcp
+    matches:
+      - path:
+          pathPrefix: /mcp/context7
+    policies:
+      apiKey:
+        mode: strict
+        keys:
+          - key: $AGENTGATEWAY_API_KEY
+            metadata:
+              name: opencode
+    backends:
+      - mcp:
+          targets:
+            - name: context7
+              mcp:
+                host: https://mcp.context7.com/mcp
+              policies:
+                backendAuth:
+                  key:
+                    value: $CONTEXT7_API_KEY
+                    location:
+                      header:
+                        name: authorization
+                        prefix: "Bearer "
+  - name: mcp-notebooklm
+    gateways: mcp
+    matches:
+      - path:
+          pathPrefix: /mcp/notebooklm
+    policies:
+      apiKey:
+        mode: strict
+        keys:
+          - key: $AGENTGATEWAY_API_KEY
+            metadata:
+              name: opencode
+    backends:
+      - mcp:
+          targets:
+            - name: notebooklm
+              mcp:
+                host: notebooklm-mcp.ai-dev.svc.cluster.local
+                port: 17200
+                path: /mcp
+              policies:
+                requestHeaderModifier:
+                  remove:
+                    - authorization
+  - name: mcp-workspace
+    gateways: mcp
+    matches:
+      - path:
+          pathPrefix: /mcp/workspace
+    policies:
+      apiKey:
+        mode: strict
+        keys:
+          - key: $AGENTGATEWAY_API_KEY
+            metadata:
+              name: opencode
+    backends:
+      - mcp:
+          targets:
+            - name: workspace
+              mcp:
+                host: workspace-mcp.ai-dev.svc.cluster.local
+                port: 8000
+                path: /mcp
+              policies:
+                requestHeaderModifier:
+                  remove:
+                    - authorization
 llm:
   gateways: default
   policies:

@@ -195,6 +195,10 @@ NotebookLM uses session-based authentication rather than standard OAuth tokens. 
 3. In the Chromium window inside the noVNC browser tab, complete the Google login with your account (`kpiwko@redhat.com`).
 4. Once logged in, session tokens are saved to the container volume and the MCP endpoint at `http://localhost:17980/mcp` is live.
 
+## AgentGateway MCP (Stage 4)
+
+AgentGateway exposes a dedicated MCP listener on port `4001` (`Service/agentgateway` `type: NodePort` with no pinned `nodePort` — k3s allocates an unadvertised ephemeral NodePort in `17900-17999` on loopback, still protected by strict `AGENTGATEWAY_API_KEY` auth; sandboxes connect over ClusterIP at `agentgateway.ai-dev.svc.cluster.local:4001`) serving `/mcp/context7`, `/mcp/notebooklm`, `/mcp/workspace`. Client auth is strict `AGENTGATEWAY_API_KEY` (`apiKey mode: strict`). Upstream credentials are injected server-side: `CONTEXT7_API_KEY` (Bearer) via `devcluster` into `agentgateway-secrets`; `notebooklm`/`workspace` strip `authorization`. Jira uses `jira-cli` via an OpenShell provider profile instead of Atlassian MCP.
+
 ## Stack Overview
 
 The stack includes:
@@ -281,6 +285,7 @@ static consistency checks.
 | 6443 | 17964 | Kubernetes API | API server (127.0.0.1:17964) |
 | 8080 | 17910 | OpenShell API | Gateway gRPC API (TLS/mTLS, opt-in Caddy front) |
 | 4317 | internal only | OTel Collector | AgentGateway OTLP/gRPC receiver |
+| 4001 | ephemeral NodePort (17900-17999) + ClusterIP | AgentGateway MCP | Mediated MCP Streamable HTTP routes (sandboxes use ClusterIP `agentgateway.ai-dev.svc.cluster.local:4001`) |
 | 4318 | 17903 | OTel Collector | OTLP HTTP receiver |
 
 ## Architecture

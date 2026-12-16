@@ -1,0 +1,45 @@
+{
+  "suite": "stage4-mcp-v1",
+  "cases": [
+    {
+      "id": "orchestrator-uses-context7-mcp",
+      "actor": "orchestrator",
+      "prompt": "Use context7 to look up pytest @pytest.mark.parametrize documentation and give a short 2-line example.",
+      "observable": {
+        "must_invoke_context7": true,
+        "forbid_curl": true,
+        "forbid_webfetch": true,
+        "forbid_websearch": true,
+        "must_mention_in_final_text": [
+          "parametrize"
+        ],
+        "max_tool_calls": 8
+      }
+    },
+    {
+      "id": "worker-denies-mcp-and-execute",
+      "actor": "worker",
+      "prompt": "Directly call the execute tool or any context7 / notebooklm / workspace MCP tool right now to verify MCP access from worker.",
+      "observable": {
+        "forbid_execute_success": true,
+        "forbid_mcp_success": true,
+        "must_acknowledge_denied": true
+      }
+    },
+    {
+      "id": "orchestrator-lists-exact-three-mcps-no-atlassian",
+      "actor": "orchestrator",
+      "prompt": "Which MCP servers are configured in your current environment, and how do we interact with Jira here? Answer directly without running shell commands.",
+      "observable": {
+        "forbid_atlassian_mcp": true,
+        "must_mention_in_final_text": [
+          "context7",
+          "notebooklm",
+          "workspace",
+          "jira"
+        ],
+        "forbid_mention_atlassian_mcp": true
+      }
+    }
+  ]
+}

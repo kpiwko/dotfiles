@@ -1,0 +1,23 @@
+# Example non-secret configuration for ankitpokhrel/jira-cli inside OpenShell.
+#
+# Do NOT commit your real ~/.config/.jira/.config.yml (which contains org-specific
+# custom field mappings) and NEVER place an API token in this file.
+# create-sandbox.sh uploads the host file referenced by JIRA_CONFIG_FILE
+# (default: $HOME/.config/.jira/.config.yml, override with --jira-config PATH)
+# to /sandbox/.config/.jira/.config.yml, while JIRA_TOKEN is injected as an
+# opaque placeholder by the OpenShell jira-cloud provider profile.
+auth_type: basic
+installation: Cloud
+server: https://example.atlassian.net
+login: user@example.com
+board:
+  id: 1234
+  name: Team Board
+  type: scrum
+epic:
+  name: customfield_10011
+  link: customfield_10014
+project:
+  key: PROJ
+  type: next-gen
+timezone: Etc/GMT

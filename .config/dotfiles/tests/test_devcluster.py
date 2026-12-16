@@ -751,3 +751,30 @@ def test_makefile_exposes_cluster_sync_config_and_import_image_targets():
     assert "cluster-sync-config" in t and "RESTART" in t
     assert "cluster-import-image" in t and "IMAGE" in t
 
+
+def test_devcluster_mcp_context7_set(devcluster_env):
+    env, _ = devcluster_env
+    result = run_script(SCRIPT, "up", env=env | ai_factory_inputs() | {"CONTEXT7_API_KEY": "ctx-secret"})
+    assert result.returncode == 0, result.stderr
+    secret = next(c for c in kubectl_commands(env) if "create secret generic agentgateway-secrets" in c)
+    assert "--from-literal=CONTEXT7_API_KEY=ctx-secret" in secret
+    assert "ATLASSIAN_MCP_BASIC_AUTH" not in secret
+    assert "ctx-secret" not in result.stdout and "ctx-secret" not in result.stderr
+
+def test_devcluster_mcp_context7_unset_no_leakage(devcluster_env):
+    env, _ = devcluster_env
+    result = run_script(SCRIPT, "up", env=env | ai_factory_inputs())
+    assert result.returncode == 0, result.stderr
+    secret = next(c for c in kubectl_commands(env) if "create secret generic agentgateway-secrets" in c)
+    assert "--from-literal=CONTEXT7_API_KEY=" in secret
+    assert "ATLASSIAN_MCP_BASIC_AUTH" not in secret
+
+def test_devcluster_does_not_provision_atlassian_auth(devcluster_env):
+    env, _ = devcluster_env
+    # Even if legacy Jira env vars are set, they must not leak into secret
+    result = run_script(SCRIPT, "up", env=env | ai_factory_inputs() | {"JIRA_EMAIL": "a@example.com", "JIRA_API_TOKEN": "tok123", "ATLASSIAN_MCP_BASIC_AUTH": "should-not-appear"})
+    assert result.returncode == 0, result.stderr
+    secret = next(c for c in kubectl_commands(env) if "create secret generic agentgateway-secrets" in c)
+    assert "ATLASSIAN_MCP_BASIC_AUTH" not in secret
+    assert "tok123" not in result.stdout and "tok123" not in result.stderr
+    assert "should-not-appear" not in result.stdout and "should-not-appear" not in result.stderr

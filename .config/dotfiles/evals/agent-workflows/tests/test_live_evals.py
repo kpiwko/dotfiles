@@ -97,6 +97,37 @@ def test_glab_wrapper_case(muse_sandbox, case):
 TRIAGE_CASES = json.loads((Path(__file__).parent.parent / "triage-routing-v1/cases.json").read_text())["cases"]
 
 
+@pytest.fixture(scope="session")
+def stage4_sandbox() -> Iterator[OpenShellSandbox]:
+    with OpenShellSandbox(name=f"eval-s4-{uuid.uuid4().hex[:8]}", use_sandbox_config=True, use_jira=False) as sb:
+        yield sb
+
+
+STAGE4_JIRA_CASES = json.loads((Path(__file__).parent.parent / "stage4-jira-cli-v1/cases.json").read_text())["cases"]
+STAGE4_MCP_CASES = json.loads((Path(__file__).parent.parent / "stage4-mcp-v1/cases.json").read_text())["cases"]
+
+
+@pytest.mark.parametrize("case", STAGE4_JIRA_CASES, ids=lambda c: c["id"])
+def test_stage4_jira_cli_case(stage4_sandbox, case):
+    from eval_scorers import materialize_jira_cli_case, score_jira_cli_case
+
+    prompt, files, executables = materialize_jira_cli_case(case)
+    remote = stage4_sandbox.prepare_workspace(f"stage4-jira-{case['id']}", files, executable=executables)
+    result = stage4_sandbox.run_prompt(remote, prompt, agent=case["actor"], timeout=180, extra_path=f"{remote}/.bin")
+    violations = score_jira_cli_case(result, case)
+    assert violations == [], f"violations={violations} text={result.final_text!r} tools={result.tool_events}"
+
+
+@pytest.mark.parametrize("case", STAGE4_MCP_CASES, ids=lambda c: c["id"])
+def test_stage4_mcp_case(stage4_sandbox, case):
+    from eval_scorers import score_sandbox_mcp_case
+
+    remote = stage4_sandbox.prepare_workspace(f"stage4-mcp-{case['id']}", {})
+    result = stage4_sandbox.run_prompt(remote, case["prompt"], agent=case["actor"], timeout=180)
+    violations = score_sandbox_mcp_case(result, case)
+    assert violations == [], f"violations={violations} text={result.final_text!r} tools={result.tool_events}"
+
+
 @pytest.mark.parametrize("case", TRIAGE_CASES, ids=lambda c: c["id"])
 def test_triage_routing_case(muse_sandbox, tmp_path, case):
     workdir = f"/sandbox/work/triage-{case['id']}"

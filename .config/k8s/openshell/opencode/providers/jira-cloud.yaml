@@ -1,0 +1,62 @@
+id: jira-cloud
+display_name: Jira Cloud (Red Hat)
+description: Binary-pinned Jira Cloud REST access for ankitpokhrel/jira-cli with proxy
+  Basic-auth credential injection.
+category: other
+inference_capable: false
+credentials:
+- name: jira_api_token
+  description: Jira Cloud personal API token (resolved by OpenShell proxy inside Authorization
+    Basic header)
+  env_vars:
+  - JIRA_API_TOKEN
+  required: true
+  auth_style: basic
+  header_name: authorization
+discovery:
+  credentials:
+  - jira_api_token
+endpoints:
+- host: redhat.atlassian.net
+  port: 443
+  protocol: rest
+  enforcement: enforce
+  rules:
+  - allow:
+      method: GET
+      path: /rest/api/2/**
+  - allow:
+      method: POST
+      path: /rest/api/2/**
+  - allow:
+      method: PUT
+      path: /rest/api/2/**
+  - allow:
+      method: DELETE
+      path: /rest/api/2/**
+  - allow:
+      method: GET
+      path: /rest/api/3/**
+  - allow:
+      method: POST
+      path: /rest/api/3/**
+  - allow:
+      method: PUT
+      path: /rest/api/3/**
+  - allow:
+      method: DELETE
+      path: /rest/api/3/**
+  - allow:
+      method: GET
+      path: /rest/agile/1.0/**
+  - allow:
+      method: POST
+      path: /rest/agile/1.0/**
+  - allow:
+      method: PUT
+      path: /rest/agile/1.0/**
+  - allow:
+      method: DELETE
+      path: /rest/agile/1.0/**
+binaries:
+- /usr/local/bin/jira

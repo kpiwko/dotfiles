@@ -31,6 +31,15 @@ permissions:
   - action: skill
     resource: "*"
     effect: deny
+  - action: "context7_*"
+    resource: "*"
+    effect: deny
+  - action: "notebooklm_*"
+    resource: "*"
+    effect: deny
+  - action: "workspace_*"
+    resource: "*"
+    effect: deny
   - action: skill
     resource: "code-quality"
     effect: allow

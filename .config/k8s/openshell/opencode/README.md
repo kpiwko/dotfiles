@@ -42,6 +42,7 @@ and deleting it is the documented reset.
 | Endpoint | Allowed requests |
 | --- | --- |
 | `agentgateway.ai-dev.svc.cluster.local:4000` | `POST /v1/chat/completions`, `POST /v1/responses`, `GET /v1/models`, `POST /v1beta/models/{omnipower,architect,spade}:{streamGenerateContent,generateContent}` (6 exact literal Gemini REST rules, zero wildcards) |
+| `agentgateway.ai-dev.svc.cluster.local:4001` | `protocol: mcp`, `enforcement: enforce`, `path: /mcp/{context7,notebooklm,workspace}`, `versions: ["2025-03-26","2025-06-18","2025-11-25","2026-07-28"]`, `allow_all_known_mcp_methods: true` |
 | `otel-collector.ai-dev.svc.cluster.local:4318` | `POST /v1/traces` |
 
 Upstream model credentials stay in AgentGateway; the sandbox holds only the
@@ -96,14 +97,14 @@ The default name is `opencode-dev`; use `--name` for a second sandbox:
 3. **Creates** from a digest-pinned image:
 
    ```text
-   ghcr.io/kpiwko/opencode-sandbox@sha256:0e3426090c9c25131105966a8bf84d730ea43f5a57a85cc891d5c3154300bffe
+   ghcr.io/kpiwko/opencode-sandbox@sha256:166d4087b334cacb61af18301da9c69be059e79400ca321e0af11d3dd427cb68
    ```
 
    Pinned by digest, never by tag: a retagged image could move the binary path
    the policy matches on, which would turn every request into a denial. Flags are
    `--cpu 1 --memory 2Gi` (Guaranteed QoS; `2Gi` default leaves >3 GiB headroom on the 4 vCPU / 7.4 GiB devcluster node, `1Gi` risked OOMKill), `--detach --restart-policy never --policy
    sandbox-policy.yaml`, with `HOME=/sandbox`, `AGENTGATEWAY_BASE_URL`, `AGENTGATEWAY_GEMINI_BASE_URL`, and
-   `OPENCODE_OTLP_ENDPOINT` supplied as non-secret `--env` values, and the main
+   `OPENCODE_OTLP_ENDPOINT`, `AGENTGATEWAY_MCP_BASE_URL` supplied as non-secret `--env` values, and the main
    process `-- sleep infinity`. Override with `--cpu QTY` / `--memory QTY`; use `--config PATH` and `--config-only` per below.
 4. **Passes the key by reference.** `--env-from AGENTGATEWAY_API_KEY` copies the
    variable from the operator's environment into the sandbox. The value never
@@ -271,9 +272,24 @@ Verified Stage 3 live (2026-12-11) against `opencode-stage2` (`devcluster-k8s` /
 - **`pull --sign` + repeat no-op + clean `push --update`.** `sandbox-sync pull --sign` landed commit with `-----BEGIN SSH SIGNATURE-----` (ed25519), zero bundles; repeat `pull` returned `already up to date`; `push --update` (without `--force-reset`) synced signed host HEAD to sandbox (HEAD match via clean reset note).
 - **`rm` safety + cleanup.** `rm --dest stage3-beta` refused without `--force` (unpulled commit); `rm --dest stage3-alpha` and `rm --dest stage3-beta --force` removed slots; `/sandbox/work/stage3-*` absent; host scratch dir deleted.
 
+Verified Stage 4 live (2026-12-15) against `devcluster-k8s` / gateway `agentgateway.ai-dev` (AgentGateway `v1.6.0`, sandbox `opencode-stage4`, `sha256:166d4087b334cacb61af18301da9c69be059e79400ca321e0af11d3dd427cb68`, OpenCode `v2.5.1`, `jira-cli v1.7.0` via OpenShell `jira-cloud` provider profile):
+
+- **AgentGateway `v1.6.0` rollout.** `bind/4000` (LLM) and `bind/4001` (3 MCP routes: `/mcp/context7`, `/mcp/notebooklm`, `/mcp/workspace`; `/mcp/atlassian` and `ATLASSIAN_MCP_BASIC_AUTH` removed) after `devcluster up`; `agentgateway-secrets` carries `CONTEXT7_API_KEY` as the sole additional optional MCP credential (`notebooklm-mcp` and `workspace-mcp` hold their own in-cluster session/OAuth state; Jira uses the OpenShell `jira-cloud` provider profile) — covering the 3 MCP routes (zero upstream MCP creds in `/sandbox` beyond `AGENTGATEWAY_API_KEY` reference).
+- **OpenShell `0.1.8` provider profile.** `openshell profile lint` + `openshell profile import --global` of `providers/jira-cloud.yaml` and `openshell provider create --name jira-cloud --type jira-cloud --from-existing` succeeded on `devcluster-k8s`.
+- **Disposable sandbox `opencode-stage4`.** `create-sandbox.sh --name opencode-stage4` attached `--provider jira-cloud` by default, uploaded `/sandbox/.config/opencode/JIRA.md` and `/sandbox/.config/.jira/.config.yml` (from host `$JIRA_CONFIG_FILE`), and verified `/usr/local/bin/opencode` and `/usr/local/bin/jira` are present; `landlock.compatibility: hard_requirement`, `protocol: mcp` on `:4001` (`versions: ["2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"]`; `2026-07-28` probed first by OpenCode `v2.5.1`), `AGENTGATEWAY_MCP_BASE_URL=http://agentgateway.ai-dev.svc.cluster.local:4001/mcp`.
+- **Credential boundary.** Inside `/sandbox`, `JIRA_API_TOKEN` is a 58-char `openshell:` opaque placeholder (never the 192-char host token); `CONTEXT7_API_KEY`, `ATLASSIAN_MCP_BASIC_AUTH`, and `JIRA_EMAIL` are absent.
+- **Jira CLI over verified HTTPS.** `jira version` (`1.7.0`), `jira me` (`kpiwko@redhat.com`), and `jira issue list -q "project = JIRAPLAY" --plain --no-truncate` succeeded via OpenShell's Basic-auth proxy placeholder rewrite.
+- **End-to-end MCP through `opencode run`.** Exact 3 MCP servers (`context7` 2 tools with `resolve-library-id("pytest")` → `/pytest-dev/pytest`, `notebooklm` 53 tools, `workspace` 98 tools; zero `Atlassian` MCP) and `orchestrator` → `@worker` delegation running `jira me` + `jira issue list` cleanly inside the sandbox.
+- **Negative security checks.** `curl` to `https://redhat.atlassian.net/rest/api/3/myself`, `https://mcp.context7.com/mcp`, and `http://agentgateway.ai-dev.svc.cluster.local:4001/mcp/context7` all failed closed (exit 7, binary pinning & deny-by-default egress enforced); AgentGateway `:4001` returned HTTP 200 on the 3 MCP routes and zero `/mcp/atlassian`; MLflow Experiment 23 traces confirmed.
+
+Behavioral eval suites `stage4-jira-cli-v1` (5 cases) and `stage4-mcp-v1` (3 cases) in `~/.config/dotfiles/evals/agent-workflows/` exercise the Stage 4 Jira CLI and MCP wiring offline via stubs: `uv run --project ~/.config/dotfiles pytest ~/.config/dotfiles/evals/agent-workflows/tests -c ~/.config/dotfiles/pyproject.toml --rootdir ~/.config/dotfiles -v` and live via `pytest -m live_eval -k stage4` (requires `devcluster-k8s` and `AGENTGATEWAY_API_KEY`).
+
 Still unverified:
 
-- **Interactive Zellij attach** (`zos` without `--print-layout`) and **Stage 4 MCPs** remain unverified/deferred.
+- **Interactive Zellij attach** (`zos` without `--print-layout`) remains unverified.
+- **Stage 2 unused model aliases** (`omnipower`, `spade`, `supercoder`) remain unverified.
+- **Traceparent upstream linkage `#49038`** remains unverified (single `trace_id` join blocked upstream; correlated via `mlflow.trace.session`).
+- **Optional future host OpenCode MCP consolidation onto AgentGateway** remains unverified.
 
 - **Duplicate-name create behaviour.** The CLI's own response to an existing
   name has not been exercised; the wrapper's `sandbox get` pre-check is what
@@ -425,7 +441,7 @@ This stage deliberately excludes, and its config contains none of:
 - no mounted host repositories or shared `.git` directories (Stage 3 syncs via decoupled `git bundle` into `/sandbox/work/<slot>`); no host `$HOME` workspace mount;
 - GitHub or GitLab credentials, deploy keys, or SSH agent;
 - a real workspace — `/sandbox` is disposable and carries only OpenCode state;
-- MCP servers and commands (agents are now included in Stage 2; MCP remains a later stage);
+- additional context servers beyond the Stage 4 set above;
 - Dex/OIDC and provider-profile credential hiding;
 - Caddy SSH / interactive `connect` transport.
 
@@ -448,9 +464,15 @@ into the matching host worktree for host-side verification + `sandbox-git publis
 
 Sandbox-native agents (`config/agents/*.md`) allow local shell and offline local `git` freely inside `/sandbox` (`shell "*" -> allow` + 5 network-`git` `deny` rules for `push`/`fetch`/`pull`/`clone`/`ls-remote`); OpenShell Landlock + deny-by-default egress is the security boundary instead of host-style shell globs. Host parity (mode/model/steps) and permission ordering are enforced by `pytest .config/dotfiles/tests/test_openshell_opencode_sandbox.py`. The `code-quality` skill is a regular-file copy under `config/skills/code-quality/SKILL.md` (not a symlink, because `sandbox upload` preserves symlinks verbatim). `@mohak34/opencode-notifier` and unbaked `superpowers` skills are omitted: the deny-by-default policy blocks `registry.npmjs.org` and offline `git` install.
 
-## Future MCP stage contract
+## MCP servers (Stage 4: AgentGateway-mediated)
 
-Stage 4 will expose AgentGateway-mediated MCP (in-cluster `notebooklm-mcp`, `workspace-mcp` + external `context7`/`Atlassian`) on a dedicated listener port separate from `:4000` — OpenShell `0.1.8` forbids `protocol: mcp` and `protocol: rest` on the same `host:port`.
+`:4001` is separate from `:4000` because OpenShell 0.1.8 forbids mixing `protocol: mcp` and `protocol: rest` on the same `host:port`.
+
+Per-server routes `/mcp/context7`, `/mcp/notebooklm`, `/mcp/workspace` with `oauth: false` and `Authorization: Bearer {env:AGENTGATEWAY_API_KEY}`; zero upstream MCP credentials in `/sandbox`.
+
+Two-layer permission model: OpenShell `protocol: mcp` enforces proxy protocol/path/binary boundaries (`allow_all_known_mcp_methods: true`), while `config/agents/*.md` controls per-agent allow/deny of MCP tool namespaces (`reviewer`/`worker` deny all MCP namespaces; `orchestrator`/`architect`/`planner`/`zweistein` allow `context7_*` only without per-call prompting, while `notebooklm_*` and `workspace_*` follow default OpenCode prompting).
+
+Port `4001` on `Service/agentgateway` (`type: NodePort`) has no pinned `nodePort`; k3s allocates an unadvertised ephemeral NodePort in `17900-17999` on loopback, still protected by strict `AGENTGATEWAY_API_KEY` auth, while sandboxes connect over ClusterIP at `agentgateway.ai-dev.svc.cluster.local:4001`. Sandbox-only ClusterIP scope for Stage 4 (host `~/.config/opencode/opencode.jsonc` untouched; consolidation deferred). `requestHeaderModifier.remove: [authorization]` on `notebooklm`/`workspace` is verified statically by manifest test (not via upstream header echo).
 
 ## Workload image
 
@@ -463,13 +485,13 @@ and then fails to resolve any model — verified in a live sandbox.
 
 | Property | Value |
 | --- | --- |
-| Image | `ghcr.io/kpiwko/opencode-sandbox@sha256:0e3426090c9c25131105966a8bf84d730ea43f5a57a85cc891d5c3154300bffe` |
+| Image | `ghcr.io/kpiwko/opencode-sandbox@sha256:166d4087b334cacb61af18301da9c69be059e79400ca321e0af11d3dd427cb68` |
 | Base | Red Hat UBI9 (`registry.access.redhat.com/ubi9/ubi`), pinned by digest |
 | OpenCode | `2.5.1`, installed at `/usr/local/bin/opencode` |
 | OTEL plugin | `2.1.0`, baked in at `/usr/local/share/opencode/plugins/opencode-plugin-otel` |
 | Workdir | `/sandbox`; the image declares `USER sandbox` (uid 998) for native runs |
 | Platforms | `linux/amd64`, `linux/arm64` |
-| Extras | `pytest` (9.2.0), `zsh` (5.8), `git` (2.52.1), `gh` (2.107.0), `glab` (1.138.0), `tig` (2.5.12, distro package, version approximate), `delta` (0.23.0) (gh/glab carry zero credentials and zero egress under Stage 2 `sandbox-policy.yaml`) |
+| Extras | `pytest` (9.2.0), `zsh` (5.8), `git` (2.52.1), `gh` (2.107.0), `glab` (1.138.0), `tig` (2.5.12, distro package, version approximate), `delta` (0.23.0), `jira` (1.7.0) (gh/glab carry zero credentials and zero egress under Stage 2 `sandbox-policy.yaml`) |
 
 One surprise worth knowing when debugging: OpenShell does **not** run the image as
 its declared user. In a live sandbox `id -u` is `10001`, not `998`, and OpenCode
@@ -491,3 +513,19 @@ breaking change here:
   which the filesystem policy allows as read-only.
 - The image must clear the base image's bash `ENTRYPOINT`, or the wrapper's
   `-- sleep infinity` is read as a script path.
+
+## Jira CLI (Stage 4: OpenShell provider profile)
+
+One-time gateway setup:
+
+```bash
+openshell profile lint providers/jira-cloud.yaml
+openshell profile import -f providers/jira-cloud.yaml --global
+openshell -g devcluster-k8s --gateway-endpoint "${OPENSHELL_GATEWAY_ENDPOINT:-https://127.0.0.1:17910}" provider create --name jira-cloud --type jira-cloud --from-existing
+```
+
+`JIRA_CONFIG_FILE` / `--jira-config` / `config/jira-config.example.yml` / `--jira-provider` / `--no-jira` default-on wrapper behavior and secret-absence precheck.
+
+Binary pinning to `/usr/local/bin/jira` + Basic-auth placeholder rewrite (zero raw `JIRA_API_TOKEN` in `/sandbox`), referencing ADR `0004`.
+
+Verified Stage 4 live (2026-12-15): `jira-cloud` provider profile (`--from-existing`), `/usr/local/bin/jira` Basic-auth placeholder rewrite, and end-to-end `jira me`/`jira issue list` verified (see Verified section above).
