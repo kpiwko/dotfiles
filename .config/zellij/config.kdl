@@ -68,3 +68,4 @@ keybinds {
         bind "Alt m" { SwitchToMode "Move"; }
     }
 }
+show_startup_tips false
