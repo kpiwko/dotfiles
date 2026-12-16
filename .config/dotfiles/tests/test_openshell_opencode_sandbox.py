@@ -258,6 +258,11 @@ def _run(
         env["OPENSHELL_GATEWAY_ENDPOINT"] = endpoint
     if key is not None:
         env["AGENTGATEWAY_API_KEY"] = key
+    # Provide a minimal Jira config so default --no-jira not required in CI
+    if "JIRA_CONFIG_FILE" not in env and (args is None or "--no-jira" not in args and "--jira-config" not in args):
+        jira_cfg = tmp_path / "_jira_config.yml"
+        jira_cfg.write_text("url: https://example.atlassian.net\nemail: test@example.com\n")
+        env["JIRA_CONFIG_FILE"] = str(jira_cfg)
     proc = run_script(wrapper, *(args or []), env=env)
     return proc, _calls(tmp_path / "openshell-argv.log")
 

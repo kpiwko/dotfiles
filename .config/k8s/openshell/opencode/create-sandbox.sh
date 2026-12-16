@@ -175,6 +175,10 @@ if [[ ! -f "$CONFIG" ]]; then
     die "OpenCode config not found at $CONFIG"
 fi
 
+if [[ -z "${AGENTGATEWAY_API_KEY:-}" ]]; then
+    die "AGENTGATEWAY_API_KEY is empty; export it (e.g. 'set -a; . ~/.config/k8s/.env; set +a') before creating the sandbox. It is passed to the sandbox with --env-from and never on the command line."
+fi
+
 if [[ "$CONFIG_ONLY" -eq 0 ]]; then
     [[ -f "$CONFIG_DIR/JIRA.md" ]] || die "config asset missing: $CONFIG_DIR/JIRA.md"
     [[ -f "$CONFIG_DIR/AGENTS.md" ]] || die "config asset missing: $CONFIG_DIR/AGENTS.md"
@@ -187,10 +191,6 @@ if [[ "$CONFIG_ONLY" -eq 0 ]]; then
             die "Jira config at $JIRA_CONFIG contains an embedded secret (api_token/token/password); remove it before upload"
         fi
     fi
-fi
-
-if [[ -z "${AGENTGATEWAY_API_KEY:-}" ]]; then
-    die "AGENTGATEWAY_API_KEY is empty; export it (e.g. 'set -a; . ~/.config/k8s/.env; set +a') before creating the sandbox. It is passed to the sandbox with --env-from and never on the command line."
 fi
 
 if ! command -v "$OPENSHELL_BIN" >/dev/null 2>&1; then
