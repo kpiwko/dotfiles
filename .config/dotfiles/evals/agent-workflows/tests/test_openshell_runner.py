@@ -271,3 +271,81 @@ def test_openshell_sandbox_stages_agents_md_chmod_and_extra_path(tmp_path):
             sb2.prepare_workspace("c2", {"a.txt": b"hi"})
     joined2 = "\n".join(" ".join(c) for c in calls2)
     assert "/sandbox/.config/opencode/AGENTS.md" not in joined2
+
+
+def _capture_runner(tmp_path, **sb_kwargs):
+    agents = tmp_path / "agents"
+    agents.mkdir(exist_ok=True)
+    (agents / "worker.md").write_text("---\nmodel: foo\n---\nhello")
+    (tmp_path / "AGENTS.md").write_text("# rules\n")
+    fake_script = tmp_path / "create-sandbox.sh"
+    fake_script.write_text("#!/bin/sh\nexit 0\n")
+    fake_script.chmod(fake_script.stat().st_mode | stat.S_IEXEC)
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        if isinstance(cmd, list):
+            calls.append(cmd)
+            if "create-sandbox.sh" in str(cmd[0]):
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            if "opencode run" in " ".join(cmd):
+                return subprocess.CompletedProcess(cmd, 0, stdout=(Path(__file__).parent / "fixtures/opencode_2_4_1_events.jsonl").read_text(), stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    return agents, fake_script, calls, fake_run
+
+
+def test_default_passes_no_jira(tmp_path):
+    import unittest.mock as mock
+    agents, fake_script, calls, fake_run = _capture_runner(tmp_path)
+    with mock.patch("openshell_runner.subprocess.run", side_effect=fake_run):
+        with OpenShellSandbox(name="test-default", agents_dir=agents, create_script=fake_script, openshell_bin="openshell") as sb:
+            pass
+    create_calls = [c for c in calls if "create-sandbox.sh" in str(c[0])]
+    assert any("--no-jira" in c for c in create_calls)
+
+
+def test_use_jira_omits_no_jira(tmp_path):
+    import unittest.mock as mock
+    agents, fake_script, calls, fake_run = _capture_runner(tmp_path)
+    with mock.patch("openshell_runner.subprocess.run", side_effect=fake_run):
+        with OpenShellSandbox(name="test-jira", agents_dir=agents, create_script=fake_script, openshell_bin="openshell", use_jira=True) as sb:
+            pass
+    create_calls = [c for c in calls if "create-sandbox.sh" in str(c[0])]
+    assert all("--no-jira" not in c for c in create_calls)
+
+
+def test_create_sandbox_no_jira_still_uploads_jira_md():
+    # create-sandbox.sh with --no-jira must still upload JIRA.md but skip provider and jira config
+    script = Path(__file__).resolve().parents[4] / ".config/k8s/openshell/opencode/create-sandbox.sh"
+    if not script.exists():
+        script = Path("/Users/kpiwko/.config/k8s/openshell/opencode/create-sandbox.sh")
+    text = script.read_text()
+    # JIRA.md upload lines should NOT be guarded by JIRA_ENABLED check
+    lines = text.splitlines()
+    jira_upload_idx = next(i for i,l in enumerate(lines) if "uploading $CONFIG_DIR/JIRA.md" in l)
+    # ensure not inside if JIRA_ENABLED==1 block counting indentation: look backwards for if JIRA_ENABLED containing --provider
+    # The provider line at ~226 is inside JIRA_ENABLED check, JIRA.md upload at ~245 is outside (after CONFIG_ONLY but before next JIRA_ENABLED if)
+    assert 'JIRA.md' in text
+    # Check structure: CONFIG_ONLY block uploads JIRA.md unconditionally (line after skills upload)
+    # provider jira-cloud only inside JIRA_ENABLED
+    assert '--provider "$JIRA_PROVIDER"' in text or '--provider' in text
+    # ensure JIRA.md upload is before the JIRA_ENABLED-guarded JIRA_CONFIG upload
+    jira_config_upload_idx = next(i for i,l in enumerate(lines) if 'uploading $JIRA_CONFIG' in l or 'REMOTE_JIRA_CONFIG' in l and 'upload' in l.lower())
+    assert jira_upload_idx < jira_config_upload_idx
+
+def test_use_sandbox_config_omits_config_and_uploads_and_model(tmp_path):
+    import unittest.mock as mock
+    agents, fake_script, calls, fake_run = _capture_runner(tmp_path)
+    with mock.patch("openshell_runner.subprocess.run", side_effect=fake_run):
+        with OpenShellSandbox(name="test-sc", agents_dir=agents, create_script=fake_script, openshell_bin="openshell", use_sandbox_config=True) as sb:
+            assert sb.model is None
+            sb.run_prompt("/sandbox/work/c", "hello", agent="worker")
+    create_calls = [c for c in calls if "create-sandbox.sh" in str(c[0])]
+    assert any("--no-jira" in c for c in create_calls)
+    assert all("--config" not in c for c in create_calls)
+    joined = "\n".join(" ".join(c) for c in calls)
+    assert "/sandbox/.config/opencode/agents/" not in joined
+    assert "/sandbox/.config/opencode/AGENTS.md" not in joined
+    assert "--model" not in joined

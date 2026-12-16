@@ -934,3 +934,65 @@ def test_rebase_onto_path_covers_sign(tmp_path: Path) -> None:
     sig = subprocess.run(["git", "-C", str(wt), "log", "--format=%G?", "-1"], capture_output=True, text=True).stdout.strip()
     assert sig in ("G", "E", "S"), f"expected signed commit, got %G?={sig!r}"
     assert "signed 1 commits (rebase --onto)" in r.stderr.lower() and "pulled 1 commits" in r.stdout.lower()
+
+def test_linked_worktree_default_slot_resolves_primary_repo(tmp_path: Path) -> None:
+    fake_home = tmp_path / "fake_home"
+    primary = fake_home / "devel" / "adlc" / "n8n-transition" / "n8n-workflows"
+    wt = fake_home / "devel" / ".worktrees" / "adlc" / "n8n-transition" / "n8n-workflows" / "feat-stage4-test"
+    for p in [primary.parent, wt.parent]:
+        p.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-b", "main", str(primary)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(primary), "config", "user.email", "t@t.test"], check=True)
+    subprocess.run(["git", "-C", str(primary), "config", "user.name", "T"], check=True)
+    (primary / "README.md").write_text("hi\n")
+    subprocess.run(["git", "-C", str(primary), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(primary), "commit", "-m", "init"], check=True)
+    origin = tmp_path / "origin2.git"
+    subprocess.run(["git", "init", "--bare", str(origin)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(primary), "remote", "add", "origin", str(origin)], check=True)
+    subprocess.run(["git", "-C", str(primary), "push", "-u", "origin", "main"], check=True)
+    subprocess.run(["git", "-C", str(primary), "worktree", "add", "-b", "feat-stage4-test", str(wt), "main"], check=True)
+    (wt / "feat.txt").write_text("feat\n")
+    subprocess.run(["git", "-C", str(wt), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(wt), "commit", "-m", "feat"], check=True)
+    sandbox_root = tmp_path / "sandbox_lwt"
+    sandbox_root.mkdir()
+    fake = make_fake_openshell(tmp_path / "fake_lwt", phase="Ready")
+    state_dir = tmp_path / "state_lwt"
+    env = {**os.environ, "OPENSHELL_BIN": str(fake), "SANDBOX_SYNC_STATE_DIR": str(state_dir), "SANDBOX_SYNC_REMOTE_ROOT": str(sandbox_root), "HOME": str(fake_home)}
+    env.pop("UV_WORKING_DIRECTORY", None)
+    env.pop("UV_PROJECT_ENVIRONMENT", None)
+    r = subprocess.run([str(BIN), "push", "opencode-stage2", "--path", str(wt)], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, f"should not fail with invalid slot: {r.stderr}"
+    assert "invalid slot segment: '.worktrees'" not in r.stderr
+    j = json.loads((state_dir / "sandboxes" / "opencode-stage2.json").read_text())
+    assert "adlc/n8n-transition/n8n-workflows" in j["repos"]
+    sd = j["repos"]["adlc/n8n-transition/n8n-workflows"]["sandbox_dir"]
+    assert sd.endswith("adlc/n8n-transition/n8n-workflows"), sd
+
+def test_separate_git_dir_submodule_primary_stays_worktree(tmp_path: Path) -> None:
+    """F4 regression: .git is file pointing to separate gitdir with NO commondir, git-dir == git-common-dir => not linked."""
+    import importlib.util, importlib.machinery, sys as _sys2
+    loader = importlib.machinery.SourceFileLoader("sandbox_sync_f4", str(BIN))
+    spec = importlib.util.spec_from_loader("sandbox_sync_f4", loader)
+    mod = importlib.util.module_from_spec(spec)
+    _sys2.modules[loader.name]=mod
+    loader.exec_module(mod)
+    primary = tmp_path / "primary2"
+    subprocess.run(["git", "init", "-b", "main", str(primary)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(primary), "config", "user.email", "t@t.test"], check=True)
+    subprocess.run(["git", "-C", str(primary), "config", "user.name", "T"], check=True)
+    (primary / "README.md").write_text("hi\n")
+    subprocess.run(["git", "-C", str(primary), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(primary), "commit", "-m", "init"], check=True)
+    separate = tmp_path / "separate_git"
+    separate.mkdir()
+    import shutil
+    shutil.move(str(primary / ".git"), str(separate / "primary.git"))
+    (primary / ".git").write_text(f"gitdir: {separate / 'primary.git'}\n")
+    assert not (separate / "primary.git" / "commondir").exists()
+    info = mod.resolve_host_repo(primary)
+    assert info.primary_repo_root.resolve() == primary.resolve(), f"expected primary to stay worktree_root, got {info.primary_repo_root}"
+    assert info.worktree_root.resolve() == primary.resolve()
+    slot = mod.compute_default_slot(info.primary_repo_root)
+    assert ".git" not in slot and "modules" not in slot

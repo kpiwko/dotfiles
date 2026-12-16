@@ -387,6 +387,8 @@ provision_agentgateway_secrets() {
     exit 1
   fi
 
+  context7_api_key="${CONTEXT7_API_KEY:-}"
+
   echo "Provisioning AgentGateway secret..."
   set -- create secret generic agentgateway-secrets --namespace ai-dev \
     "--from-literal=ENMAAS_KEY=$ENMAAS_KEY" \
@@ -396,6 +398,7 @@ provision_agentgateway_secrets() {
     "--from-literal=VERTEX_LOCATION=$VERTEX_LOCATION" \
     "--from-literal=AGENTGATEWAY_API_KEY=$AGENTGATEWAY_API_KEY" \
     "--from-literal=MLFLOW_EXPERIMENT_ID=$MLFLOW_EXPERIMENT_ID" \
+    "--from-literal=CONTEXT7_API_KEY=$context7_api_key" \
     "--from-file=vertex-credentials.json=$vertex_credentials_source" \
     --dry-run=client -o yaml
   $KUBECTL_BIN "$@" | $KUBECTL_BIN apply -f -

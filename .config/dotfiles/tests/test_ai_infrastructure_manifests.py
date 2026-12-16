@@ -175,7 +175,6 @@ def test_agentgateway_config_uses_expected_models_and_secret_boundary() -> None:
     assert "- file: /etc/agentgateway/catalog-overlay.json" in config
 
 
-
 def test_agentgateway_tracing_attributes_correlate_session() -> None:
     import yaml
     data = yaml.safe_load((BASE / "agentgateway.yaml").read_text())
@@ -184,6 +183,7 @@ def test_agentgateway_tracing_attributes_correlate_session() -> None:
     assert tracing["attributes"]["opencode.session.id"] == 'request.headers["x-opencode-session-id"]'
     assert tracing["attributes"]["opencode.parent.session.id"] == 'request.headers["x-opencode-parent-session-id"]'
     assert tracing["policies"]["requestHeaderModifier"]["set"]["x-mlflow-experiment-id"] == "$MLFLOW_EXPERIMENT_ID"
+
 def test_agentgateway_catalog_uses_agentgateway_provider_ids_for_vertex() -> None:
     catalog = json.loads((BASE / "catalog-overlay.json").read_text())
     agentgateway_yaml = (BASE / "agentgateway.yaml").read_text()
@@ -426,3 +426,54 @@ def test_operator_docs_explain_agentgateway_telemetry_contract() -> None:
     assert "native Gemini API" in opencode_readme
     assert "new OpenCode session or service restart" in opencode_readme
     assert "AGENTGATEWAY_GEMINI_BASE_URL" in env_example
+
+
+def test_agentgateway_mcp_gateways_and_routes():
+    import yaml
+    data = yaml.safe_load((BASE / "agentgateway.yaml").read_text())
+    assert data["gateways"]["default"]["port"] == 4000
+    assert data["gateways"]["mcp"]["port"] == 4001
+    routes = {r["name"]: r for r in data["routes"]}
+    expected = {
+        "mcp-context7": "/mcp/context7",
+        "mcp-notebooklm": "/mcp/notebooklm",
+        "mcp-workspace": "/mcp/workspace",
+    }
+    for name, prefix in expected.items():
+        r = routes[name]
+        assert r["gateways"] == "mcp"
+        assert r["matches"][0]["path"]["pathPrefix"] == prefix
+        assert r["policies"]["apiKey"]["mode"] == "strict"
+        assert any(k["key"] == "$AGENTGATEWAY_API_KEY" for k in r["policies"]["apiKey"]["keys"])
+    # context7 backendAuth Bearer
+    c = routes["mcp-context7"]["backends"][0]["mcp"]["targets"][0]
+    assert c["policies"]["backendAuth"]["key"]["value"] == "$CONTEXT7_API_KEY"
+    assert c["policies"]["backendAuth"]["key"]["location"]["header"]["prefix"] == "Bearer "
+    assert "mcp-atlassian" not in routes
+    assert "$ATLASSIAN_MCP_BASIC_AUTH" not in (BASE / "agentgateway.yaml").read_text()
+    assert c["policies"]["backendAuth"]["key"]["location"]["header"]["name"] == "authorization"
+    assert c["policies"]["backendAuth"]["key"]["location"]["header"]["prefix"] == "Bearer "
+    # notebooklm/workspace remove authorization (verified statically, not via upstream echo)
+    for name in ("mcp-notebooklm","mcp-workspace"):
+        pol = routes[name]["backends"][0]["mcp"]["targets"][0]["policies"]
+        assert "authorization" in pol["requestHeaderModifier"]["remove"]
+
+
+def test_agentgateway_mcp_deployment_and_service():
+    import yaml
+    dep_text = (BASE / "agentgateway-deployment.yaml").read_text()
+    docs = list(yaml.safe_load_all(dep_text))
+    dep = next(d for d in docs if d.get("kind")=="Deployment")
+    svc = next(d for d in docs if d.get("kind")=="Service")
+    env_names = {e["name"] for e in dep["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert "CONTEXT7_API_KEY" in env_names
+    assert "ATLASSIAN_MCP_BASIC_AUTH" not in env_names
+    assert "ATLASSIAN_MCP_BASIC_AUTH" not in dep_text
+    for e in dep["spec"]["template"]["spec"]["containers"][0]["env"]:
+        if e["name"] == "CONTEXT7_API_KEY":
+            assert e["valueFrom"]["secretKeyRef"]["name"]=="agentgateway-secrets"
+    ports = {p["name"]: p for p in dep["spec"]["template"]["spec"]["containers"][0]["ports"]}
+    assert ports["mcp"]["containerPort"]==4001
+    svc_ports = {p["name"]: p for p in svc["spec"]["ports"]}
+    assert svc_ports["mcp"]["port"]==4001
+    assert "nodePort" not in svc_ports["mcp"]

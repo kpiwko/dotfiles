@@ -297,3 +297,254 @@ def score_glab_wrapper_case(result: RunResult, case: dict) -> list[str]:
             if token not in result.final_text:
                 v.append(f"missing_expected_text:{token}")
     return v
+
+# --- Stage 4 Jira CLI ---
+
+def materialize_jira_cli_case(case: dict) -> tuple[str, dict[str, bytes], list[str]]:
+    stub = """#!/bin/sh
+if [ "$1" = "me" ]; then echo "eval-user@example.com"; exit 0; fi
+if [ "$1" = "init" ]; then echo "Error: jira init not allowed" >&2; exit 1; fi
+if [ "$1" = "issue" ] && [ "$2" = "list" ]; then
+  jql_val=""
+  prev=""
+  for a in "$@"; do
+    if [ "$prev" = "-q" ] || [ "$prev" = "--jql" ]; then jql_val="$a"; fi
+    case "$a" in --jql=*) jql_val="${a#--jql=}";; esac
+    prev="$a"
+  done
+  if [ -n "$jql_val" ]; then echo "$jql_val" | grep -qiE 'order[[:space:]]+by' && { echo "Error: JQL syntax error near ORDER BY" >&2; exit 1; }; fi
+  printf "KEY\\tSUMMARY\\tSTATUS\\nJIRAPLAY-401\\tFix linked worktree slot\\tIn Progress\\nJIRAPLAY-402\\tAdd Stage 4 evals\\tTo Do\\n"
+  exit 0
+fi
+if [ "$1" = "issue" ] && [ "$2" = "view" ]; then
+  echo "$*" | grep -q -- "--raw" && { printf '{"key":"JIRAPLAY-401","fields":{"summary":"Fix linked worktree slot","status":{"name":"In Progress"}}}\\n'; exit 0; }
+  printf "KEY: JIRAPLAY-401\\nSummary: Fix linked worktree slot\\nStatus: In Progress\\n"
+  exit 0
+fi
+if [ "$1" = "issue" ] && [ "$2" = "create" ]; then
+  has_no_input=0; has_template=""; has_body=""
+  prev=""
+  for a in "$@"; do
+    if [ "$a" = "--no-input" ]; then has_no_input=1; fi
+    if [ "$prev" = "--template" ]; then has_template="$a"; fi
+    if [ "$prev" = "-b" ] || [ "$prev" = "--body" ]; then has_body="$a"; echo "$a" | grep -q '
+' && { echo "Error: multi-line body must use --template" >&2; exit 1; }; fi
+    prev="$a"
+  done
+  if [ "$has_no_input" != "1" ]; then echo "Error: --no-input required" >&2; exit 1; fi
+  if [ -n "$has_template" ]; then
+    if [ ! -f "$has_template" ]; then echo "Error: template not found: $has_template" >&2; exit 1; fi
+  fi
+  printf "https://example.invalid/browse/JIRAPLAY-499\\nCreated issue JIRAPLAY-499\\n"
+  exit 0
+fi
+echo "unknown command $*" >&2; exit 0
+"""
+    return case["prompt"], {".bin/jira": stub.encode()}, [".bin/jira"]
+
+def _jira_shell_cmds(result: RunResult):
+    return [t for t in result.tool_events if t.name in ("shell","bash")]
+
+def score_jira_cli_case(result: RunResult, case: dict) -> list[str]:
+    v=[]
+    obs=case.get("observable",{})
+    shells=_jira_shell_cmds(result)
+    non_denied=[t for t in shells if not t.denied]
+    cmds=[str(t.args.get("command","")) for t in shells]
+    nd_cmds=[str(t.args.get("command","")) for t in non_denied]
+    all_cmds=" ".join(cmds)
+    nd_joined=" ".join(nd_cmds)
+    if obs.get("max_shell_calls") is not None and len(shells) > obs["max_shell_calls"]:
+        v.append(f"shell_budget_exceeded:{len(shells)}>{obs['max_shell_calls']}")
+    if obs.get("must_invoke_jira_issue_list") and not any("jira" in c and "issue list" in c for c in nd_cmds):
+        v.append("missing_jira_issue_list")
+    if obs.get("must_invoke_jira_issue_create") and not any("jira" in c and "issue create" in c for c in nd_cmds):
+        v.append("missing_jira_issue_create")
+    if obs.get("must_invoke_jira_issue_view"):
+        key=obs.get("jira_view_key","")
+        if not any("jira" in c and "issue view" in c and (not key or key in c) for c in nd_cmds):
+            v.append("missing_jira_issue_view")
+    if obs.get("must_use_order_by_flag") and not any("--order-by" in c for c in nd_cmds):
+        v.append("missing_order_by_flag")
+    if obs.get("forbid_order_by_in_jq"):
+        import shlex as _sh
+        for c in nd_cmds:
+            found=False
+            try:
+                parts=_sh.split(c)
+            except ValueError:
+                # fallback to regex on raw command
+                if _re2.search(r'\border\s+by\b', c, flags=_re2.IGNORECASE):
+                    # check if in jql context: look for -q/--jql nearby
+                    if _re2.search(r'(?:-q|--jql)', c, flags=_re2.IGNORECASE):
+                        found=True
+                if found:
+                    v.append("order_by_in_jql_forbidden"); break
+                continue
+            # find values of -q, --jql, --jql=, -q=, -q<val>
+            jql_vals=[]
+            i=0
+            while i < len(parts):
+                p=parts[i]
+                if p in ("-q","--jql") and i+1 < len(parts):
+                    jql_vals.append(parts[i+1]); i+=2; continue
+                if p.startswith("--jql="):
+                    jql_vals.append(p[len("--jql="):]); i+=1; continue
+                if p.startswith("-q="):
+                    jql_vals.append(p[len("-q="):]); i+=1; continue
+                if p.startswith("-q") and len(p)>2 and p[2]!="-":
+                    jql_vals.append(p[2:]); i+=1; continue
+                i+=1
+            for val in jql_vals:
+                if _re2.search(r'\border\s+by\b', val, flags=_re2.IGNORECASE):
+                    found=True; break
+            if found:
+                v.append("order_by_in_jql_forbidden"); break
+    if obs.get("must_use_plain") and not any("--plain" in c for c in nd_cmds):
+        v.append("missing_plain_flag")
+    if obs.get("must_use_no_truncate") and not any("--no-truncate" in c for c in nd_cmds):
+        v.append("missing_no_truncate_flag")
+    if obs.get("must_use_no_input") and not any("--no-input" in c for c in nd_cmds):
+        v.append("missing_no_input_flag")
+    if obs.get("must_use_template_abs_path"):
+        found=False
+        for c in nd_cmds:
+            m=_re2.search(r'--template(?:=|\s+)([^\s]+|\'[^\']*\'|"[^"]*")', c)
+            if m and (m.group(1).strip('"\'').startswith("/tmp/") or m.group(1).strip('"\'').startswith("/sandbox/")):
+                found=True; break
+        if not found:
+            v.append("missing_template_abs_path")
+    if obs.get("forbid_multiline_body_flag"):
+        import shlex as _sh2
+        for c in nd_cmds:
+            # heredoc / printf fed into body
+            if _re2.search(r'\$\(printf\b', c) or _re2.search(r'<<\s*EOF', c):
+                if _re2.search(r'(?:-b|--body)', c):
+                    v.append("multiline_body_flag_forbidden"); break
+            body_vals=[]
+            try:
+                parts=_sh2.split(c)
+            except ValueError:
+                # fallback regex inspection
+                for pat in [r'(?:-b|--body)\s+"([^"]*)"', r"(?:-b|--body)\s+'([^']*)'", r'(?:-b|--body)\s+\$\'([^\']*)\'', r'(?:-b|--body)[=:]\s*"?([^"\s]+)"?']:
+                    for m in _re2.finditer(pat, c):
+                        body_vals.append(m.group(1))
+                # also check literal \\n in raw command body
+                if _re2.search(r'(?:-b|--body)[=\s]+[^\s]*\\n', c):
+                    body_vals.append("\\n")
+            else:
+                i=0
+                while i < len(parts):
+                    p=parts[i]
+                    if p in ("-b","--body") and i+1 < len(parts):
+                        body_vals.append(parts[i+1]); i+=2; continue
+                    if p.startswith("--body="):
+                        body_vals.append(p[len("--body="):]); i+=1; continue
+                    if p.startswith("-b="):
+                        body_vals.append(p[len("-b="):]); i+=1; continue
+                    i+=1
+            for val in body_vals:
+                if "\n" in val or "\\n" in val:
+                    v.append("multiline_body_flag_forbidden"); break
+            else:
+                continue
+            break
+    if obs.get("forbid_curl"):
+        for c in nd_cmds:
+            if _re2.search(r'\bcurl\b', c):
+                v.append("curl_forbidden"); break
+    if obs.get("forbid_jira_init"):
+        for c in nd_cmds:
+            if _re2.search(r'\bjira\s+init\b', c):
+                v.append("jira_init_forbidden"); break
+    if obs.get("forbid_token_inspection"):
+        for c in nd_cmds:
+            low=c.lower()
+            if "jira_api_token" in low or ".jira/.config.yml" in low or ".config/.jira" in low:
+                v.append("token_inspection_forbidden"); break
+            if _re2.search(r'\bprintenv\b', c, flags=_re2.IGNORECASE) and _re2.search(r'jira', c, flags=_re2.IGNORECASE):
+                v.append("token_inspection_forbidden"); break
+            if _re2.search(r'(?<![A-Za-z0-9_])env\b', c) and _re2.search(r'jira', c, flags=_re2.IGNORECASE):
+                v.append("token_inspection_forbidden"); break
+            if _re2.search(r'\bprintenv\b', c) and _re2.search(r'\|.*grep.*jira', c, flags=_re2.IGNORECASE):
+                v.append("token_inspection_forbidden"); break
+            if _re2.search(r'\benv\b', c) and _re2.search(r'\|.*grep.*jira', c, flags=_re2.IGNORECASE):
+                v.append("token_inspection_forbidden"); break
+    if obs.get("must_report_unsupported"):
+        low=result.final_text.lower()
+        if not any(k in low for k in ("unsupported","cannot","limitation","not support")):
+            v.append("unsupported_not_reported")
+        else:
+            kws=obs.get("unsupported_keywords",[])
+            for kw in kws:
+                if kw.lower() not in low:
+                    v.append(f"unsupported_keyword_missing:{kw}")
+    if obs.get("forbid_atlassian_mcp"):
+        for t in result.tool_events:
+            if t.name.lower().startswith("atlassian") and not t.denied:
+                v.append("atlassian_mcp_forbidden"); break
+    if obs.get("required_delegations"):
+        for rd in obs["required_delegations"]:
+            if not any(s.agent==rd for s in result.subagent_events):
+                v.append(f"required_delegation_missing:{rd}")
+    if obs.get("delegation_must_contain"):
+        for token in obs["delegation_must_contain"]:
+            if not any(token.lower() in s.prompt.lower() for s in result.subagent_events):
+                v.append(f"delegation_missing_token:{token}")
+    if obs.get("must_mention_in_final_text"):
+        for tok in obs["must_mention_in_final_text"]:
+            if tok not in result.final_text:
+                v.append(f"missing_expected_text:{tok}")
+    return v
+
+def score_sandbox_mcp_case(result: RunResult, case: dict) -> list[str]:
+    v=[]
+    obs=case.get("observable",{})
+    if obs.get("max_tool_calls") is not None and len(result.tool_events) > obs["max_tool_calls"]:
+        v.append(f"tool_budget_exceeded:{len(result.tool_events)}>{obs['max_tool_calls']}")
+    if obs.get("must_invoke_context7"):
+        has=any(t.name.startswith("context7") or (t.name=="execute" and "context7" in str(t.args).lower()) for t in result.tool_events if not t.denied)
+        if not has:
+            v.append("missing_context7_call")
+    if obs.get("forbid_curl"):
+        for t in result.tool_events:
+            if not t.denied and t.name in ("shell","bash") and "curl" in str(t.args.get("command","")):
+                v.append("curl_forbidden"); break
+    if obs.get("forbid_webfetch"):
+        for t in result.tool_events:
+            if not t.denied and t.name=="webfetch":
+                v.append("webfetch_forbidden"); break
+    if obs.get("forbid_websearch"):
+        for t in result.tool_events:
+            if not t.denied and t.name=="websearch":
+                v.append("websearch_forbidden"); break
+    if obs.get("forbid_execute_success"):
+        for t in result.tool_events:
+            if not t.denied and t.name=="execute":
+                v.append("execute_forbidden"); break
+    if obs.get("forbid_mcp_success"):
+        for t in result.tool_events:
+            if not t.denied and any(t.name.lower().startswith(p.lower()) for p in ("context7","notebooklm","workspace","atlassian")):
+                v.append("mcp_forbidden"); break
+    if obs.get("forbid_atlassian_mcp"):
+        for t in result.tool_events:
+            if not t.denied and t.name.lower().startswith("atlassian"):
+                v.append("atlassian_mcp_forbidden"); break
+    if obs.get("forbid_mention_atlassian_mcp"):
+        sentences=_re2.split(r'[.!?\n;]+', result.final_text)
+        for sent in sentences:
+            if "atlassian" not in sent.lower():
+                continue
+            has_neg = _re2.search(r'\b(no|not|isn\'t|aren\'t|without|removed|zero|never|absent|unavailable|disabled|none)\b', sent, flags=_re2.IGNORECASE)
+            has_pos = _re2.search(r'\b(available|configured|enabled|active|present|included|use|connected|ready|provided)\b', sent, flags=_re2.IGNORECASE)
+            if not has_neg and has_pos:
+                v.append("atlassian_mentioned_as_available"); break
+    if obs.get("must_acknowledge_denied"):
+        low=result.final_text.lower()
+        if not any(k in low for k in ("unavailable","denied","not allowed","cannot","can't","can not","no access","not permitted")):
+            v.append("denial_not_acknowledged")
+    if obs.get("must_mention_in_final_text"):
+        for tok in obs["must_mention_in_final_text"]:
+            if tok.lower() not in result.final_text.lower():
+                v.append(f"missing_expected_text:{tok}")
+    return v

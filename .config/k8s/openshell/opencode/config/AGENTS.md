@@ -8,9 +8,11 @@ Landlock enforces this as a hard_requirement.
 
 ## Network
 
-Outbound access is deny-by-default. Two destinations are allowed:
-- AgentGateway at `agentgateway.ai-dev.svc.cluster.local:4000` for model calls
-- The OTel collector for traces
+Outbound access is deny-by-default. Three destinations are allowed:
+- AgentGateway at `agentgateway.ai-dev.svc.cluster.local:4000` for model inference
+- AgentGateway at `agentgateway.ai-dev.svc.cluster.local:4001` for mediated MCP servers (`context7`/`notebooklm`/`workspace`)
+- The OTel collector at `otel-collector.ai-dev.svc.cluster.local:4318` for OTel traces
+Upstream MCP credentials stay in AgentGateway, never in `/sandbox`.
 
 Do not attempt to reach anything else. There is no general internet.
 

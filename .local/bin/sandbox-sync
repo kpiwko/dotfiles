@@ -157,19 +157,29 @@ def resolve_host_repo(path: Path) -> HostRepoInfo:
     primary = worktree_root
     # if common dir is not .git inside worktree, primary is parent of common
     # heuristic: if git_common has file commondir, primary is different
-    commondir_file = worktree_root / ".git" / "commondir"
-    if commondir_file.is_file():
-        # linked worktree: common is elsewhere
-        primary = git_common.parent if git_common.name == ".git" else git_common
-        # try to get primary via worktree list
-        rw = _run("git", "-C", str(path), "worktree", "list", "--porcelain")
-        if rw.returncode == 0:
-            for line in rw.stdout.splitlines():
-                if line.startswith("worktree "):
-                    p = Path(line.split(" ", 1)[1])
-                    if p != worktree_root:
-                        # first different is likely primary
-                        pass
+    # F4: compute git_dir to distinguish linked worktree vs separate-git-dir/submodule
+    r_gitdir = _run("git", "-C", str(path), "rev-parse", "--git-dir")
+    git_dir = Path(r_gitdir.stdout.strip()) if r_gitdir.returncode == 0 else worktree_root / ".git"
+    if not git_dir.is_absolute():
+        git_dir = (worktree_root / git_dir).resolve()
+    is_linked = (git_dir / "commondir").is_file() or git_dir.resolve() != git_common.resolve()
+    if is_linked:
+        if git_common.name == ".git":
+            primary = git_common.parent
+        else:
+            rw = _run("git", "-C", str(path), "worktree", "list", "--porcelain")
+            found = None
+            if rw.returncode == 0:
+                for line in rw.stdout.splitlines():
+                    if line.startswith("worktree "):
+                        p = Path(line.split(" ", 1)[1])
+                        if p == worktree_root:
+                            continue
+                        found = p
+                        break
+            if found is not None:
+                primary = found
+            # else keep primary = worktree_root (never set to .git/modules/x)
     return HostRepoInfo(worktree_root=worktree_root, primary_repo_root=primary, git_common_dir=git_common, branch=branch, head_oid=head_oid, default_branch=default)
 
 def compute_default_slot(primary_repo_root: Path) -> str:

@@ -10,81 +10,121 @@
 # startup instead of silently degrading isolation. Remove a path deliberately if
 # an image genuinely lacks it; never relax Landlock to make a run succeed.
 version: 1
-
-# Documented baseline filesystem policy. `include_workdir: true` adds the
-# driver-resolved workspace to `read_write`; `/sandbox` is HOME for this stage.
 filesystem_policy:
   include_workdir: true
   read_only:
-    - /bin
-    - /usr
-    - /lib
-    - /proc
-    - /dev/urandom
-    - /app
-    - /etc
-    - /var/log
+  - /bin
+  - /usr
+  - /lib
+  - /proc
+  - /dev/urandom
+  - /app
+  - /etc
+  - /var/log
   read_write:
-    - /sandbox
-    - /tmp
-    - /dev/null
-
+  - /sandbox
+  - /tmp
+  - /dev/null
 landlock:
   compatibility: hard_requirement
-
 network_policies:
   # Inference through AgentGateway. Upstream model credentials stay in
   # AgentGateway; the sandbox only ever holds the AgentGateway key.
   agentgateway:
     name: agentgateway-inference
     endpoints:
-      - host: agentgateway.ai-dev.svc.cluster.local
-        port: 4000
-        protocol: rest
-        enforcement: enforce
-        rules:
-          - allow:
-              method: POST
-              path: /v1/chat/completions
-          - allow:
-              method: POST
-              path: /v1/responses
-          - allow:
-              method: GET
-              path: /v1/models
-          # Gemini native provider paths (OpenCode @opencode/ai/providers/google)
-          # Zero-wildcard literal rules per model.
-          - allow:
-               method: POST
-               path: /v1beta/models/omnipower:streamGenerateContent
-          - allow:
-               method: POST
-               path: /v1beta/models/omnipower:generateContent
-          - allow:
-               method: POST
-               path: /v1beta/models/architect:streamGenerateContent
-          - allow:
-               method: POST
-               path: /v1beta/models/architect:generateContent
-          - allow:
-               method: POST
-               path: /v1beta/models/spade:streamGenerateContent
-          - allow:
-               method: POST
-               path: /v1beta/models/spade:generateContent
+    - host: agentgateway.ai-dev.svc.cluster.local
+      port: 4000
+      protocol: rest
+      enforcement: enforce
+      rules:
+      - allow:
+          method: POST
+          path: /v1/chat/completions
+      - allow:
+          method: POST
+          path: /v1/responses
+      - allow:
+          method: GET
+          path: /v1/models
+      - allow:
+          method: POST
+          path: /v1beta/models/omnipower:streamGenerateContent
+      - allow:
+          method: POST
+          path: /v1beta/models/omnipower:generateContent
+      - allow:
+          method: POST
+          path: /v1beta/models/architect:streamGenerateContent
+      - allow:
+          method: POST
+          path: /v1beta/models/architect:generateContent
+      - allow:
+          method: POST
+          path: /v1beta/models/spade:streamGenerateContent
+      - allow:
+          method: POST
+          path: /v1beta/models/spade:generateContent
     binaries:
-      - path: /usr/local/bin/opencode
-
+    - path: /usr/local/bin/opencode
+  # :4001 protocol: mcp separated from :4000 protocol: rest per OpenShell 0.1.8, 3 AgentGateway MCP routes, 2026-07-28 negotiation probe
+  agentgateway_mcp:
+    name: agentgateway-mcp
+    binaries:
+    - path: /usr/local/bin/opencode
+    endpoints:
+    - host: agentgateway.ai-dev.svc.cluster.local
+      port: 4001
+      protocol: mcp
+      enforcement: enforce
+      path: /mcp/context7
+      mcp:
+        versions:
+        - '2025-03-26'
+        - '2025-06-18'
+        - '2025-11-25'
+        - '2026-07-28'
+        allow_all_known_mcp_methods: true
+        strict_tool_names: true
+        max_body_bytes: 262144
+    - host: agentgateway.ai-dev.svc.cluster.local
+      port: 4001
+      protocol: mcp
+      enforcement: enforce
+      path: /mcp/notebooklm
+      mcp:
+        versions:
+        - '2025-03-26'
+        - '2025-06-18'
+        - '2025-11-25'
+        - '2026-07-28'
+        allow_all_known_mcp_methods: true
+        strict_tool_names: true
+        max_body_bytes: 262144
+    - host: agentgateway.ai-dev.svc.cluster.local
+      port: 4001
+      protocol: mcp
+      enforcement: enforce
+      path: /mcp/workspace
+      mcp:
+        versions:
+        - '2025-03-26'
+        - '2025-06-18'
+        - '2025-11-25'
+        - '2026-07-28'
+        allow_all_known_mcp_methods: true
+        strict_tool_names: true
+        max_body_bytes: 262144
   otel_collector:
     name: otel-collector-traces
     endpoints:
-      - host: otel-collector.ai-dev.svc.cluster.local
-        port: 4318
-        protocol: rest
-        enforcement: enforce
-        rules:
-          - allow:
-              method: POST
-              path: /v1/traces
+    - host: otel-collector.ai-dev.svc.cluster.local
+      port: 4318
+      protocol: rest
+      enforcement: enforce
+      rules:
+      - allow:
+          method: POST
+          path: /v1/traces
     binaries:
-      - path: /usr/local/bin/opencode
+    - path: /usr/local/bin/opencode

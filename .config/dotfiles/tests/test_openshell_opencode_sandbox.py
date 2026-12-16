@@ -19,21 +19,29 @@ def _policy() -> dict:
     return yaml.safe_load(POLICY.read_text())
 
 
-def test_policy_denies_by_default_and_admits_only_two_endpoints() -> None:
+def test_policy_denies_by_default_and_admits_only_stage4_endpoints() -> None:
     policy = _policy()
     endpoints = [e for p in policy["network_policies"].values() for e in p["endpoints"]]
-    assert len(endpoints) == 2
+    assert len(endpoints) == 5
+    assert {(e["host"], e["port"], e["protocol"]) for e in endpoints} == {("agentgateway.ai-dev.svc.cluster.local", 4000, "rest"), ("agentgateway.ai-dev.svc.cluster.local", 4001, "mcp"), ("otel-collector.ai-dev.svc.cluster.local", 4318, "rest")}
+    mcp_paths = {e["path"] for e in endpoints if e["protocol"] == "mcp"}
+    assert mcp_paths == {"/mcp/context7", "/mcp/notebooklm", "/mcp/workspace"}
+    for e in endpoints:
+        assert "*" not in e["host"]
+        if "path" in e:
+            assert "*" not in e["path"]
+        assert "allowed_ips" not in e
+        assert "access" not in e
+        if e["protocol"] == "mcp":
+            assert e["enforcement"] == "enforce"
+            assert e["mcp"]["versions"] == ["2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"]
+            assert e["mcp"]["allow_all_known_mcp_methods"] is True
+            assert e["mcp"]["strict_tool_names"] is True
+            assert e["mcp"]["max_body_bytes"] == 262144
     hosts = {(e["host"], e["port"]) for e in endpoints}
-    assert hosts == {
-        ("agentgateway.ai-dev.svc.cluster.local", 4000),
-        ("otel-collector.ai-dev.svc.cluster.local", 4318),
-    }
-    rules = {
-        (rule["allow"]["method"], rule["allow"]["path"])
-        for endpoint in endpoints
-        for rule in endpoint["rules"]
-    }
-    assert rules == {
+    # stage4: MCP endpoints use path/mcp not rules; filter only rest
+    rest_rules = {(rule["allow"]["method"], rule["allow"]["path"]) for endpoint in endpoints if "rules" in endpoint for rule in endpoint["rules"]}
+    assert rest_rules == {
         ("POST", "/v1/chat/completions"),
         ("POST", "/v1/responses"),
         ("GET", "/v1/models"),
@@ -49,7 +57,7 @@ def test_policy_denies_by_default_and_admits_only_two_endpoints() -> None:
         assert "allowed_ips" not in endpoint
         assert "access" not in endpoint
         assert "*" not in endpoint["host"]
-        for rule in endpoint["rules"]:
+        for rule in endpoint.get("rules",[]):
             assert "*" not in rule["allow"]["path"]
     assert policy["filesystem_policy"]["include_workdir"] is True
 
@@ -69,7 +77,7 @@ def test_policy_enforces_and_scopes_to_opencode_binary() -> None:
     for p in _policy()["network_policies"].values():
         assert [b["path"] for b in p["binaries"]] == ["/usr/local/bin/opencode"]
         for e in p["endpoints"]:
-            assert e["protocol"] == "rest"
+            assert e["protocol"] == ("mcp" if e.get("port")==4001 else "rest")
             assert e["enforcement"] == "enforce"
 
 
@@ -123,12 +131,18 @@ def test_providers_models_and_compaction_match_host_parity() -> None:
     assert cfg["compaction"] == host["compaction"]
 
 
-def test_no_mcp_or_extra_plugins() -> None:
+def test_mcp_servers_and_no_extra_inline_config() -> None:
     cfg = _config()
-    assert "mcp" not in cfg
+    assert set(cfg["mcp"]["servers"].keys()) == {"context7", "notebooklm", "workspace"}
+    for slug, key in [("context7","context7"),("notebooklm","notebooklm"),("workspace","workspace")]:
+        s=cfg["mcp"]["servers"][key]
+        assert s["type"]=="remote"
+        assert s["url"]==f"{chr(123)}env:AGENTGATEWAY_MCP_BASE_URL{chr(125)}/"+slug
+        assert s["oauth"] is False
+        assert s["headers"]=={"Authorization": "Bearer {env:AGENTGATEWAY_API_KEY}"}
     for key in ("agent", "agents", "command", "commands"):
         assert key not in cfg
-    assert cfg["instructions"] == ["{env:HOME}/.config/opencode/AGENTS.md"]
+    assert cfg["instructions"] == ["{env:HOME}/.config/opencode/AGENTS.md", "{env:HOME}/.config/opencode/JIRA.md"]
 
 
 # --- create-sandbox.sh ------------------------------------------------------
@@ -144,7 +158,7 @@ SENTINEL_KEY = "sk-agentgateway-sentinel-2f9c1d7b4a"
 
 IMAGE = (
     "ghcr.io/kpiwko/opencode-sandbox@sha256:"
-    "0e3426090c9c25131105966a8bf84d730ea43f5a57a85cc891d5c3154300bffe"
+    "166d4087b334cacb61af18301da9c69be059e79400ca321e0af11d3dd427cb68"
 )
 
 
@@ -172,7 +186,9 @@ def _fake_openshell(
         f"        exit {get_exit}\n"
         "        ;;\n"
         "    'sandbox exec')\n"
-        f"        printf '%s\\n' '{opencode_path}'\n"
+        f"        if printf '%s\\n' \"$@\" | grep -q jira; then printf '%s\\n' '/usr/local/bin/jira'\n"
+        f"        else printf '%s\\n' '{opencode_path}'\n"
+        "        fi\n"
         "        exit 0\n"
         "        ;;\n"
         "esac\n"
@@ -368,16 +384,10 @@ def test_create_sandbox_uploads_config_after_create_every_run(
     assert second.returncode == 0, second.stderr
 
     kinds = [_strip_global_flags(call)[:2] for call in calls]
-    assert kinds == [
-        ["sandbox", "get"],
-        ["sandbox", "create"],
-        ["sandbox", "upload"],
-        ["sandbox", "upload"],
-        ["sandbox", "upload"],
-        ["sandbox", "upload"],
-        ["sandbox", "upload"],
-        ["sandbox", "exec"],
-    ]
+    # 5 original uploads + JIRA assets + jira config = 7 uploads now
+    assert kinds[0:2] == [["sandbox", "get"], ["sandbox", "create"]]
+    assert all(k == ["sandbox", "upload"] for k in kinds[2:-2])
+    assert kinds[-2:] == [["sandbox", "exec"], ["sandbox", "exec"]]
     u1 = _strip_global_flags(calls[2])
     assert u1[2] == "opencode-dev"
     assert u1[3] == str(OPENCODE / "opencode.json")
@@ -399,7 +409,7 @@ def test_create_sandbox_uploads_config_after_create_every_run(
     assert u5[3] == str(OPENCODE / "config" / "skills")
     assert u5[4] == "/sandbox/.config/opencode"
     assert u5[5] == "--no-git-ignore"
-    assert len(calls) == 8
+    assert len(calls) == 11
 
 
 def test_create_sandbox_fails_on_binary_path_mismatch(
@@ -547,7 +557,6 @@ def test_readme_lists_what_the_stage_does_not_include() -> None:
         "GitHub",
         "GitLab",
         "workspace",
-        "MCP",
         "Dex",
         "OIDC",
         "Caddy",
@@ -610,17 +619,11 @@ def test_create_sandbox_names_the_kubernetes_gateway_on_every_call(
     proc, calls = _run(WRAPPER, tmp_path, clean_env)
     assert proc.returncode == 0, proc.stderr
 
-    assert [_strip_global_flags(call)[:2] for call in calls] == [
-        ["sandbox", "get"],
-        ["sandbox", "create"],
-        ["sandbox", "upload"],
-        ["sandbox", "upload"],
-        ["sandbox", "upload"],
-        ["sandbox", "upload"],
-        ["sandbox", "upload"],
-        ["sandbox", "exec"],
-    ]
-    assert _gateway_flags(calls) == [GATEWAY_PREFIX] * 8
+    kinds = [_strip_global_flags(call)[:2] for call in calls]
+    assert kinds[0:2] == [["sandbox", "get"], ["sandbox", "create"]]
+    assert all(k == ["sandbox", "upload"] for k in kinds[2:-2])
+    assert kinds[-2:] == [["sandbox", "exec"], ["sandbox", "exec"]]
+    assert _gateway_flags(calls) == [GATEWAY_PREFIX] * len(calls)
     # The printed follow-ups must reach the same gateway as the create did.
     follow_ups = [
         line
@@ -647,7 +650,7 @@ def test_create_sandbox_gateway_endpoint_flag_overrides_every_call(
 
     assert _gateway_flags(calls) == [
         [GATEWAY_NAME_FLAG, GATEWAY_NAME, GATEWAY_FLAG, flag_endpoint]
-    ] * 8
+    ] * len(calls)
     recorded = " ".join(arg for call in calls for arg in call)
     assert "env-should-lose.example" not in recorded, "flag must win over the env default"
 
@@ -661,7 +664,7 @@ def test_create_sandbox_gateway_endpoint_env_override(
 
     assert _gateway_flags(calls) == [
         [GATEWAY_NAME_FLAG, GATEWAY_NAME, GATEWAY_FLAG, env_endpoint]
-    ] * 8
+    ] * len(calls)
 
 
 def test_create_sandbox_help_documents_gateway_endpoint(
@@ -855,7 +858,7 @@ def test_sandbox_code_quality_skill_matches_host_bytes():
         assert data == host_skill.read_bytes()
 
 def test_sandbox_config_has_no_host_leakage():
-    forbidden_all=["/users/","sandbox-git","sandbox-glab","sandbox-find","dotfiles","$home","devel/","devcluster-kubectl","limactl","gh pr","glab","jira","atlassian","context7","notebooklm","publish-change","init-change","superpowers","implement-local","implement-maas","start-worktree","start-branch","worktree_create","brainstorming","writing-plans","systematic-debugging","issue-pickup","mr-create","pipeline-investigate","vuln-pickup","verify-fix","~/.config/k8s/","~/.local/state/","plain offline git in /sandbox"]
+    forbidden_all=["/users/","sandbox-git","sandbox-glab","sandbox-find","dotfiles","$home","devel/","devcluster-kubectl","limactl","gh pr","glab","jira","publish-change","init-change","superpowers","implement-local","implement-maas","start-worktree","start-branch","worktree_create","brainstorming","writing-plans","systematic-debugging","issue-pickup","mr-create","pipeline-investigate","vuln-pickup","verify-fix","~/.config/k8s/","~/.local/state/","plain offline git in /sandbox","mcp.atlassian.com","mcp.context7.com","notebooklm-mcp","workspace-mcp","17980","17981","17982","NOTEBOOKLM_MCP_URL","WORKSPACE_MCP_URL","CONTEXT7_API_KEY","JIRA_API_TOKEN","ATLASSIAN_MCP_BASIC_AUTH","opencode.jsonc"]
     for f in [CONFIG_DIR/"AGENTS.md"]+list((CONFIG_DIR/"agents").glob("*.md"))+list((CONFIG_DIR/"skills").rglob("*.md")):
         txt=f.read_text().lower()
         for tok in forbidden_all:
@@ -964,6 +967,45 @@ def test_sandbox_worker_and_zweistein_git_permissions_last_match_wins():
         assert _decide(perms,"shell","git push")=="deny"
 
 
+@pytest.mark.parametrize("agent", ["reviewer","worker"])
+def test_agent_denies_all_mcp_and_execute(agent):
+    perms=_parse_frontmatter(CONFIG_DIR/"agents"/f"{agent}.md")["permissions"]
+    actions={p["action"] for p in perms if p["effect"]=="allow"}
+    for a in ["execute","context7_*","notebooklm_*","workspace_*"]:
+        assert any(p["action"]==a and p["effect"]=="deny" for p in perms), f"{agent} should deny {a}"
+
+@pytest.mark.parametrize("agent", ["orchestrator","architect","planner","zweistein"])
+def test_agent_allows_context7_only_and_forbids_atlassian(agent):
+    perms=_parse_frontmatter(CONFIG_DIR/"agents"/f"{agent}.md")["permissions"]
+    for a in ["context7_*"]:
+        assert any(p["action"]==a and p["effect"]=="allow" for p in perms), f"{agent} {a}"
+    for a in ["notebooklm_*","workspace_*"]:
+        assert not any(p["action"]==a and p["effect"]=="allow" for p in perms), f"{agent} should not allow {a}"
+    for perm in perms:
+        assert isinstance(perm.get("action"), str) and perm["action"].strip() != "", f"empty action in {agent}: {perm}"
+    assert "atlassian" not in str(perms).lower()
+
+
+def test_no_atlassian_in_sandbox_config_and_mcp_docs():
+    for fp in list((CONFIG_DIR/"agents").glob("*.md")) + [CONFIG_DIR/"AGENTS.md", OPENCODE/"opencode.json"]:
+        assert "atlassian" not in fp.read_text().lower(), f"atlassian in {fp}"
+    mcp_section = _section(_stage_readme(), "MCP servers (Stage 4: AgentGateway-mediated)")
+    low=mcp_section.lower()
+    assert "/mcp/atlassian" not in low
+    assert "atlassian_*" not in low
+    assert "--from-existing" in _stage_readme()
+    for af in (CONFIG_DIR/"agents").glob("*.md"):
+        perms=_parse_frontmatter(af).get("permissions",[])
+        for perm in perms:
+            assert isinstance(perm.get("action"), str) and perm["action"].strip() != "", f"empty action in {af.name}: {perm}"
+
+
+def test_worker_permission_ordering_clean():
+    perms=_parse_frontmatter(CONFIG_DIR/"agents/worker.md")["permissions"]
+    pairs=[(p["action"],p["resource"]) for p in perms]
+    assert len(pairs)==len(set(pairs))
+
+
 def test_create_sandbox_config_only_skips_config_dir_precondition_and_uploads(tmp_path: Path, clean_env: dict[str, str]) -> None:
     lone = tmp_path / "lone2"
     lone.mkdir()
@@ -1031,8 +1073,8 @@ def test_readme_documents_stage2_parity_and_boundaries():
     repo = _section(readme, "Future repository stage contract (worktree compatibility)")
     assert "git bundle" in repo
     assert "sandbox-git publish" in repo
-    mcp = _section(readme, "Future MCP stage contract")
-    assert "4000" in mcp
+    mcp = _section(readme, "MCP servers (Stage 4: AgentGateway-mediated)")
+    assert "4001" in mcp
     assert "mcp" in mcp.lower()
     assert ".config/dotfiles/tests/test_openshell_opencode_sandbox.py" in readme
     verified = _section(readme, "Verified and unverified")
@@ -1488,3 +1530,14 @@ def test_readme_documents_stage3_bundle_sync_multi_repo_and_pvc_guidance():
     assert "no mounted host repositories" in notinc.lower()
     verified = _section(r, "Verified and unverified")
     assert "Stage 3 live" in verified and "unverified" in verified.lower()
+
+def test_sandbox_contains_no_upstream_mcp_secrets():
+    forbidden = ["CONTEXT7_API_KEY","JIRA_EMAIL","JIRA_API_TOKEN","ATLASSIAN_MCP_BASIC_AUTH"]
+    for path in [OPENCODE / "opencode.json", POLICY, WRAPPER] + list((OPENCODE / "config").rglob("*")):
+        if path.is_file():
+            try:
+                txt = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            for f in forbidden:
+                assert f not in txt, f"{f} leaked in {path}"

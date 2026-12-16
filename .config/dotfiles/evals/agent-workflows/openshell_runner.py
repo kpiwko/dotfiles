@@ -119,9 +119,15 @@ def parse_opencode_jsonl(stdout: str) -> tuple[list[dict], list[ToolEvent], list
 
 
 class OpenShellSandbox:
-    def __init__(self, name: str | None = None, *, model: str = "agentgateway/worker", agents_dir: Path | None = None, create_script: Path | None = None, openshell_bin: str | None = None, gateway_name: str = "devcluster-k8s", gateway_endpoint: str = "https://127.0.0.1:17910"):
+    def __init__(self, name: str | None = None, *, model: str = "agentgateway/worker", agents_dir: Path | None = None, create_script: Path | None = None, openshell_bin: str | None = None, gateway_name: str = "devcluster-k8s", gateway_endpoint: str = "https://127.0.0.1:17910", use_jira: bool = False, use_sandbox_config: bool = False):
         self.name = name or "eval-muse-test"
-        self.model = model
+        self._explicit_model = model != "agentgateway/worker"
+        self.use_jira = use_jira
+        self.use_sandbox_config = use_sandbox_config
+        if use_sandbox_config and not self._explicit_model:
+            self.model = None
+        else:
+            self.model = model
         REPO_ROOT = Path(__file__).resolve().parents[4]
         self.agents_dir = agents_dir or Path(os.environ.get("OPENCODE_AGENTS_DIR", str(REPO_ROOT / ".config/opencode/agents")))
         self.create_script = create_script or Path(os.environ.get("OPENSHELL_CREATE_SCRIPT", str(REPO_ROOT / ".config/k8s/openshell/opencode/create-sandbox.sh")))
@@ -133,26 +139,41 @@ class OpenShellSandbox:
     def _run(self, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run([self.openshell_bin, "-g", self.gateway_name, "--gateway-endpoint", self.gateway_endpoint, *args], capture_output=True, text=True)
 
+    def _run_create(self, args: list[str], env: dict[str, str]) -> None:
+        proc = subprocess.run(args, capture_output=True, text=True, env=env)
+        if proc.returncode != 0:
+            raise RuntimeError(f"create-sandbox.sh failed (rc={proc.returncode})\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
+
     def __enter__(self):
         self._tmp = tempfile.TemporaryDirectory()
-        staged = Path(self._tmp.name) / "staged-config.json"
-        base = self.create_script.parent / "opencode.json"
-        if base.exists():
-            cfg = build_muse_opencode_config(base, self.model)
+        env = {**os.environ, "OPENSHELL_BIN": self.openshell_bin, "OPENSHELL_GATEWAY_NAME": self.gateway_name, "OPENSHELL_GATEWAY_ENDPOINT": self.gateway_endpoint}
+        if self.use_sandbox_config:
+            args = [str(self.create_script), "--name", self.name]
+            if not self.use_jira:
+                args.append("--no-jira")
+            self._run_create(args, env)
         else:
-            cfg = {"model": self.model, "providers": {"agentgateway": {"models": {"worker": {"modelID": "worker"}}}}}
-        staged.write_text(json.dumps(cfg))
-        # rewrite agents
-        agents_staged = Path(self._tmp.name) / "agents"
-        agents_staged.mkdir()
-        for md in self.agents_dir.glob("*.md"):
-            agents_staged.joinpath(md.name).write_text(rewrite_agent_model(md.read_text()))
-        subprocess.run([str(self.create_script), "--name", self.name, "--config", str(staged)], check=True, capture_output=True, env={**os.environ, "OPENSHELL_BIN": self.openshell_bin, "OPENSHELL_GATEWAY_NAME": self.gateway_name, "OPENSHELL_GATEWAY_ENDPOINT": self.gateway_endpoint})
-        for f in agents_staged.glob("*.md"):
-            self._run("sandbox", "upload", self.name, str(f), f"/sandbox/.config/opencode/agents/{f.name}", "--no-git-ignore")
-        agents_md = self.agents_dir.parent / "AGENTS.md"
-        if agents_md.is_file():
-            self._run("sandbox", "upload", self.name, str(agents_md), "/sandbox/.config/opencode/AGENTS.md", "--no-git-ignore")
+            staged = Path(self._tmp.name) / "staged-config.json"
+            base = self.create_script.parent / "opencode.json"
+            effective_model = self.model or "agentgateway/worker"
+            if base.exists():
+                cfg = build_muse_opencode_config(base, effective_model)
+            else:
+                cfg = {"model": effective_model, "providers": {"agentgateway": {"models": {"worker": {"modelID": "worker"}}}}}
+            staged.write_text(json.dumps(cfg))
+            agents_staged = Path(self._tmp.name) / "agents"
+            agents_staged.mkdir()
+            for md in self.agents_dir.glob("*.md"):
+                agents_staged.joinpath(md.name).write_text(rewrite_agent_model(md.read_text()))
+            args = [str(self.create_script), "--name", self.name, "--config", str(staged)]
+            if not self.use_jira:
+                args.append("--no-jira")
+            self._run_create(args, env)
+            for f in agents_staged.glob("*.md"):
+                self._run("sandbox", "upload", self.name, str(f), f"/sandbox/.config/opencode/agents/{f.name}", "--no-git-ignore")
+            agents_md = self.agents_dir.parent / "AGENTS.md"
+            if agents_md.is_file():
+                self._run("sandbox", "upload", self.name, str(agents_md), "/sandbox/.config/opencode/AGENTS.md", "--no-git-ignore")
         return self
 
     def __exit__(self, *exc):
@@ -195,7 +216,10 @@ class OpenShellSandbox:
         self._run("sandbox", "upload", self.name, pf, prompt_path, "--no-git-ignore")
         os.unlink(pf)
         prefix = f"PATH={shlex.quote(extra_path)}:\"$PATH\" " if extra_path else ""
-        cmd = f"cd {workdir} && {prefix}OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1 opencode run --standalone --model {self.model} --format json"
+        if self.model:
+            cmd = f"cd {workdir} && {prefix}OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1 opencode run --standalone --model {self.model} --format json"
+        else:
+            cmd = f"cd {workdir} && {prefix}OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1 opencode run --standalone --format json"
         if agent:
             cmd += f" --agent {agent}"
         cmd += f" \"$(cat {prompt_path})\""

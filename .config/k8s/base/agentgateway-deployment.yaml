@@ -77,9 +77,16 @@ spec:
                   key: MLFLOW_EXPERIMENT_ID
             - name: GOOGLE_APPLICATION_CREDENTIALS
               value: /var/run/agentgateway/vertex/credentials.json
+            - name: CONTEXT7_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: agentgateway-secrets
+                  key: CONTEXT7_API_KEY
           ports:
             - name: http
               containerPort: 4000
+            - name: mcp
+              containerPort: 4001
           volumeMounts:
             - name: config
               mountPath: /etc/agentgateway
@@ -137,3 +144,6 @@ spec:
       port: 4000
       targetPort: http
       nodePort: 17904
+    - name: mcp
+      port: 4001
+      targetPort: mcp
