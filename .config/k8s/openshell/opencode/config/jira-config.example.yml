@@ -2,7 +2,7 @@
 #
 # Do NOT commit your real ~/.config/.jira/.config.yml (which contains org-specific
 # custom field mappings) and NEVER place an API token in this file.
-# create-sandbox.sh uploads the host file referenced by JIRA_CONFIG_FILE
+# sandbox-create uploads the host file referenced by JIRA_CONFIG_FILE
 # (default: $HOME/.config/.jira/.config.yml, override with --jira-config PATH)
 # to /sandbox/.config/.jira/.config.yml, while JIRA_TOKEN is injected as an
 # opaque placeholder by the OpenShell jira-cloud provider profile.
