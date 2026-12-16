@@ -1,0 +1,420 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+import argparse
+import dataclasses
+import os
+import re
+import shutil
+import subprocess
+import sys
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+IMAGE = "ghcr.io/kpiwko/opencode-sandbox@sha256:166d4087b334cacb61af18301da9c69be059e79400ca321e0af11d3dd427cb68"
+OPENCODE_BINARY = "/usr/local/bin/opencode"
+JIRA_BINARY = "/usr/local/bin/jira"
+SANDBOX_HOME = "/sandbox"
+REMOTE_CONFIG_DIR = "/sandbox/.config/opencode"
+REMOTE_CONFIG = "/sandbox/.config/opencode/opencode.json"
+REMOTE_JIRA_CONFIG = "/sandbox/.config/.jira/.config.yml"
+MAX_SANDBOX_NAME_LEN = 19
+NAME_MAX_LEN = 19
+SANDBOX_ENV = {"HOME": "/sandbox", "SHELL": "/bin/zsh", "AGENTGATEWAY_BASE_URL": "http://agentgateway.ai-dev.svc.cluster.local:4000/v1", "AGENTGATEWAY_GEMINI_BASE_URL": "http://agentgateway.ai-dev.svc.cluster.local:4000/v1beta", "AGENTGATEWAY_MCP_BASE_URL": "http://agentgateway.ai-dev.svc.cluster.local:4001/mcp", "OPENCODE_OTLP_ENDPOINT": "http://otel-collector.ai-dev.svc.cluster.local:4318"}
+BASE_URL = "http://agentgateway.ai-dev.svc.cluster.local:4000/v1"
+GEMINI_BASE_URL = "http://agentgateway.ai-dev.svc.cluster.local:4000/v1beta"
+MCP_BASE_URL = "http://agentgateway.ai-dev.svc.cluster.local:4001/mcp"
+OTLP_ENDPOINT = "http://otel-collector.ai-dev.svc.cluster.local:4318"
+GATEWAY_NAME_DEFAULT = "devcluster-k8s"
+GATEWAY_ENDPOINT_DEFAULT = "https://127.0.0.1:17910"
+NAME_DEFAULT = "opencode-dev"
+CPU_DEFAULT = "1"
+MEMORY_DEFAULT = "2Gi"
+JIRA_PROVIDER_DEFAULT = "jira-cloud"
+JIRA_CONFIG_TEMPLATE_DEFAULT = "~/.config/.jira/.config.yml"
+OPENSHELL_BIN = "openshell"
+
+@dataclasses.dataclass(frozen=True)
+class ProviderSpec:
+    name: str
+    binary: str
+    flag_template: str
+    config_env_var: str | None = None
+
+@dataclasses.dataclass(frozen=True)
+class ResolvedProvider:
+    spec: ProviderSpec
+    enabled: bool
+    host_config: Path | None = None
+    remote_path: str | None = None
+    provider_flag: str | None = None
+
+JIRA_PROVIDER_SPEC = ProviderSpec(name="jira-cloud", binary=JIRA_BINARY, flag_template="--provider jira-cloud", config_env_var="JIRA_CONFIG_FILE")
+PROVIDERS = (JIRA_PROVIDER_SPEC,)
+
+@dataclasses.dataclass
+class CreateContext:
+    gateway_name: str
+    gateway_endpoint: str
+    name: str
+    cpu: str
+    memory: str
+    stage_dir: Path
+    config: Path
+    config_only: bool
+    openshell_bin: str
+    jira_provider: str
+    jira_config: Path
+    no_jira: bool
+    providers: tuple[ResolvedProvider, ...] = ()
+
+class SandboxCreateError(RuntimeError):
+    pass
+
+def default_stage_dir(script_path: Path | None = None) -> Path:
+    if script_path is None:
+        script_path = Path(__file__).resolve()
+    return script_path.parents[2] / ".config/k8s/openshell/opencode"
+
+def resolve_stage_dir(cli_stage_dir: str | None, env: Mapping[str, str], script_path: Path | None = None) -> Path:
+    if cli_stage_dir:
+        return Path(cli_stage_dir)
+    if env.get("OPENSHELL_OPENCODE_DIR"):
+        return Path(env["OPENSHELL_OPENCODE_DIR"])
+    return default_stage_dir(script_path)
+
+def validate_sandbox_name(name: str) -> str:
+    if len(name) > MAX_SANDBOX_NAME_LEN:
+        raise ValueError(f"invalid sandbox name {name!r}: exceeds {MAX_SANDBOX_NAME_LEN}-char OpenShell limit (max {MAX_SANDBOX_NAME_LEN})")
+    if not re.match(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", name):
+        raise ValueError(f"invalid sandbox name {name!r}: must match DNS-label ^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$ and max {MAX_SANDBOX_NAME_LEN} chars")
+    return name
+
+def validate_non_dashed(value: str, label: str) -> str:
+    if not value or value.startswith("-"):
+        raise ValueError(f"invalid {label}: {value!r}")
+    return value
+
+_FORBIDDEN = {"api_token", "api-token", "access_token", "access-token", "auth_token", "auth-token", "token", "password", "passwd", "secret"}
+
+def _strip_comment(line: str) -> str:
+    in_s = in_d = False
+    i = 0
+    while i < len(line):
+        c = line[i]
+        if in_s:
+            if c == "'" and i+1 < len(line) and line[i+1] == "'":
+                i += 2
+                continue
+            if c == "'":
+                in_s = False
+            i += 1
+            continue
+        if in_d:
+            if c == "\\":
+                i += 2
+                continue
+            if c == '"':
+                in_d = False
+            i += 1
+            continue
+        if c == "'":
+            in_s = True
+        elif c == '"':
+            in_d = True
+        elif c == "#":
+            return line[:i]
+        i += 1
+    return line
+
+def _extract_block_key(line: str) -> str | None:
+    s = line.lstrip()
+    if not s or s.startswith("#"):
+        return None
+    if s.startswith("- "):
+        s = s[2:].lstrip()
+        if not s or s.startswith("#"):
+            return None
+    # handle block scalar indicator already stripped
+    # find colon
+    # need unquoted colon
+    in_s = in_d = False
+    i = 0
+    while i < len(s):
+        c = s[i]
+        if in_s:
+            if c == "'" and i+1 < len(s) and s[i+1] == "'":
+                i += 2
+                continue
+            if c == "'":
+                in_s = False
+            i += 1
+            continue
+        if in_d:
+            if c == "\\":
+                i += 2
+                continue
+            if c == '"':
+                in_d = False
+            i += 1
+            continue
+        if c == "'":
+            in_s = True
+        elif c == '"':
+            in_d = True
+        elif c == ":":
+            key_raw = s[:i].strip()
+            # check that colon is key separator: either end or space/comma/}
+            nxt = s[i+1:i+2]
+            if nxt == "" or nxt in (" ", "\t", ",", "}"):
+                # unquote
+                if len(key_raw) >= 2 and ((key_raw[0] == '"' and key_raw[-1] == '"') or (key_raw[0] == "'" and key_raw[-1] == "'")):
+                    key_raw = key_raw[1:-1].replace("''", "'")
+                return key_raw
+            # else colon inside value like https:// - not a key
+        i += 1
+    return None
+
+def _extract_flow_keys(fragment: str) -> list[str]:
+    keys: list[str] = []
+    # fragment is inside {...}
+    # split entries by comma outside quotes
+    in_s = in_d = False
+    depth = 0
+    start = 0
+    i = 0
+    n = len(fragment)
+    while i <= n:
+        c = fragment[i] if i < n else ","
+        if in_s:
+            if c == "'" and i+1 < n and fragment[i+1] == "'":
+                i += 2
+                continue
+            if c == "'":
+                in_s = False
+            i += 1
+            continue
+        if in_d:
+            if c == "\\":
+                i += 2
+                continue
+            if c == '"':
+                in_d = False
+            i += 1
+            continue
+        if c == "'":
+            in_s = True
+        elif c == '"':
+            in_d = True
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+        elif c == "," and depth == 0:
+            entry = fragment[start:i].strip()
+            if entry:
+                k = _extract_block_key(entry)
+                if k:
+                    keys.append(k)
+            start = i + 1
+        i += 1
+    return keys
+
+def find_embedded_secret_keys(text: str) -> list[str]:
+    found: list[str] = []
+    seen: set[str] = set()
+    in_block = False
+    block_indent: int | None = None
+    for raw in text.splitlines():
+        if not raw.strip():
+            continue
+        if raw.lstrip().startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip())
+        if in_block:
+            if indent > (block_indent or 0):
+                continue
+            else:
+                in_block = False
+                block_indent = None
+        stripped = _strip_comment(raw)
+        # detect block scalar
+        # if line has key: | or > then next indented lines are block scalar
+        if re.search(r":\s*[|>]\s*(?:#.*)?$", stripped):
+            in_block = True
+            block_indent = indent
+        # extract keys: check flow mappings
+        # find {...} segments
+        tmp = stripped
+        # extract flow keys from each { ... }
+        idx = 0
+        while True:
+            l = tmp.find("{", idx)
+            if l == -1:
+                break
+            r = tmp.find("}", l)
+            if r == -1:
+                break
+            frag = tmp[l+1:r]
+            for k in _extract_flow_keys(frag):
+                lk = k.lower()
+                if lk in _FORBIDDEN and lk not in seen:
+                    seen.add(lk)
+                    found.append(lk)
+            idx = r + 1
+        # block/flow key
+        kb = _extract_block_key(stripped)
+        if kb:
+            lk = kb.lower()
+            if lk in _FORBIDDEN and lk not in seen:
+                seen.add(lk)
+                found.append(lk)
+        else:
+            # also check for nested keys after comma in flow without braces? already handled
+            pass
+    return found
+
+def check_yaml_no_secrets(path: Path) -> None:
+    text = path.read_text()
+    keys = find_embedded_secret_keys(text)
+    if keys:
+        raise SandboxCreateError(f"secret key(s) {keys} found in {path}")
+
+def build_parser() -> argparse.ArgumentParser:
+    class P(argparse.ArgumentParser):
+        def error(self, message):
+            self.print_usage(sys.stderr)
+            self.exit(2, f"{self.prog}: error: {message}\n")
+    p = P(prog="sandbox-create", description="Create OpenShell sandbox")
+    p.add_argument("--name", default=NAME_DEFAULT, help=f"sandbox name (default: {NAME_DEFAULT})")
+    p.add_argument("--gateway-endpoint", default=None, help=f"OpenShell gateway endpoint (default: {GATEWAY_ENDPOINT_DEFAULT}) env: OPENSHELL_GATEWAY_ENDPOINT")
+    p.add_argument("--gateway-name", default=None, help=f"gateway name (default: {GATEWAY_NAME_DEFAULT}) env: OPENSHELL_GATEWAY_NAME")
+    p.add_argument("--stage-dir", default=None, help="stage directory (default: ~/.config/k8s/openshell/opencode) env: OPENSHELL_OPENCODE_DIR")
+    p.add_argument("--config", default=None, help="OpenCode config to upload (default: <stage-dir>/opencode.json)")
+    p.add_argument("--config-only", action="store_true", help="upload only opencode.json")
+    p.add_argument("--cpu", default=CPU_DEFAULT, help=f"CPU (default: {CPU_DEFAULT})")
+    p.add_argument("--memory", default=MEMORY_DEFAULT, help=f"memory (default: {MEMORY_DEFAULT})")
+    p.add_argument("--jira-provider", default=None, help=f"Jira provider (default: {JIRA_PROVIDER_DEFAULT})")
+    p.add_argument("--jira-config", default=None, help=f"Jira config file (default: {JIRA_CONFIG_TEMPLATE_DEFAULT})")
+    p.add_argument("--no-jira", action="store_true", help="disable Jira integration")
+    return p
+
+def resolve_context(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> CreateContext:
+    if env is None:
+        env = os.environ
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    # dashed checks
+    for label, val in [("gateway-endpoint", args.gateway_endpoint), ("gateway-name", args.gateway_name), ("stage-dir", args.stage_dir), ("config", args.config), ("cpu", args.cpu), ("memory", args.memory), ("jira-provider", args.jira_provider), ("jira-config", args.jira_config)]:
+        if val is not None and (not val or val.startswith("-")):
+            parser.error(f"invalid {label}: {val!r}")
+    if not args.name or args.name.startswith("-"):
+        parser.error(f"invalid --name: {args.name!r}")
+    try:
+        validate_sandbox_name(args.name)
+    except ValueError as e:
+        parser.error(str(e))
+    gateway_name = args.gateway_name if args.gateway_name is not None else env.get("OPENSHELL_GATEWAY_NAME", GATEWAY_NAME_DEFAULT)
+    gateway_endpoint = args.gateway_endpoint if args.gateway_endpoint is not None else env.get("OPENSHELL_GATEWAY_ENDPOINT", GATEWAY_ENDPOINT_DEFAULT)
+    jira_provider = args.jira_provider if args.jira_provider is not None else env.get("OPENSHELL_JIRA_PROVIDER", JIRA_PROVIDER_DEFAULT)
+    stage_dir = resolve_stage_dir(args.stage_dir, env)
+    config = Path(args.config) if args.config else stage_dir / "opencode.json"
+    # jira config resolution
+    if args.jira_config:
+        jira_config = Path(args.jira_config)
+    elif env.get("JIRA_CONFIG_FILE"):
+        jira_config = Path(env["JIRA_CONFIG_FILE"])
+    else:
+        home = env.get("HOME", str(Path.home()))
+        jira_config = Path(home) / ".config/.jira/.config.yml"
+    openshell_bin = env.get("OPENSHELL_BIN", OPENSHELL_BIN)
+    no_jira = args.no_jira
+    providers: tuple[ResolvedProvider, ...] = ()
+    if not args.config_only and not no_jira:
+        providers = (ResolvedProvider(spec=JIRA_PROVIDER_SPEC, enabled=True, host_config=jira_config, remote_path=REMOTE_JIRA_CONFIG, provider_flag=jira_provider),)
+    ctx = CreateContext(gateway_name=gateway_name, gateway_endpoint=gateway_endpoint, name=args.name, cpu=args.cpu, memory=args.memory, stage_dir=stage_dir, config=config, config_only=args.config_only, openshell_bin=openshell_bin, jira_provider=jira_provider, jira_config=jira_config, no_jira=no_jira, providers=providers)
+    return ctx
+
+def check_preconditions(ctx: CreateContext, env: Mapping[str, str]) -> None:
+    if not env.get("AGENTGATEWAY_API_KEY"):
+        raise SandboxCreateError("AGENTGATEWAY_API_KEY is empty; export it before creating the sandbox")
+    policy = ctx.stage_dir / "sandbox-policy.yaml"
+    if not policy.is_file():
+        raise SandboxCreateError(f"sandbox policy not found at {policy}")
+    if not ctx.config.is_file():
+        raise SandboxCreateError(f"OpenCode config not found at {ctx.config}")
+    if not ctx.config_only:
+        for rel in ["config/cli.json", "config/AGENTS.md", "config/JIRA.md"]:
+            p = ctx.stage_dir / rel
+            if not p.is_file():
+                raise SandboxCreateError(f"config asset missing: {p}")
+        for rel in ["config/agents", "config/skills"]:
+            p = ctx.stage_dir / rel
+            if not p.is_dir():
+                raise SandboxCreateError(f"config asset missing: {p}")
+        if not ctx.no_jira:
+            jp = ctx.jira_config
+            if not jp.is_file():
+                raise SandboxCreateError(f"Jira config not found at {jp} (set JIRA_CONFIG_FILE or use --jira-config PATH; use --no-jira to disable)")
+            check_yaml_no_secrets(jp)
+    if not shutil.which(ctx.openshell_bin):
+        raise SandboxCreateError(f"openshell CLI not found: {ctx.openshell_bin} (set OPENSHELL_BIN)")
+
+def _openshell(ctx, *args, capture=False, check=True):
+    cmd = [ctx.openshell_bin, "-g", ctx.gateway_name, "--gateway-endpoint", ctx.gateway_endpoint, *args]
+    proc = subprocess.run(cmd, shell=False, text=True, capture_output=capture, check=False)
+    if check and proc.returncode != 0:
+        raise SandboxCreateError(f"openshell {' '.join(args[:2])} failed (exit {proc.returncode})" + (f": {proc.stderr.strip()}" if capture and proc.stderr else ""))
+    return proc
+
+def create_sandbox(ctx: CreateContext, env: Mapping[str, str]) -> int:
+    check_preconditions(ctx, env)
+    # refuse existing
+    existing = _openshell(ctx, "sandbox", "get", ctx.name, capture=True, check=False)
+    if existing.returncode == 0:
+        print(f"sandbox-create: error: sandbox '{ctx.name}' already exists; delete it first: {ctx.openshell_bin} -g {ctx.gateway_name} --gateway-endpoint {ctx.gateway_endpoint} sandbox delete {ctx.name}", file=sys.stderr)
+        return 1
+    # create
+    create_args = ["sandbox", "create", "--from", IMAGE, "--name", ctx.name, "--cpu", ctx.cpu, "--memory", ctx.memory, "--detach", "--restart-policy", "never", "--policy", str(ctx.stage_dir / "sandbox-policy.yaml"), "--env", "HOME=/sandbox", "--env", "SHELL=/bin/zsh", "--env", f"AGENTGATEWAY_BASE_URL={BASE_URL}", "--env", f"AGENTGATEWAY_GEMINI_BASE_URL={GEMINI_BASE_URL}", "--env", f"AGENTGATEWAY_MCP_BASE_URL={MCP_BASE_URL}", "--env", f"OPENCODE_OTLP_ENDPOINT={OTLP_ENDPOINT}", "--env-from", "AGENTGATEWAY_API_KEY"]
+    if not ctx.config_only and not ctx.no_jira:
+        create_args += ["--provider", ctx.jira_provider]
+    create_args += ["--", "sleep", "infinity"]
+    _openshell(ctx, *create_args)
+    # uploads
+    _openshell(ctx, "sandbox", "upload", ctx.name, str(ctx.config), REMOTE_CONFIG, "--no-git-ignore")
+    if not ctx.config_only:
+        _openshell(ctx, "sandbox", "upload", ctx.name, str(ctx.stage_dir / "config/cli.json"), f"{REMOTE_CONFIG_DIR}/cli.json", "--no-git-ignore")
+        _openshell(ctx, "sandbox", "upload", ctx.name, str(ctx.stage_dir / "config/AGENTS.md"), f"{REMOTE_CONFIG_DIR}/AGENTS.md", "--no-git-ignore")
+        _openshell(ctx, "sandbox", "upload", ctx.name, str(ctx.stage_dir / "config/agents"), REMOTE_CONFIG_DIR, "--no-git-ignore")
+        _openshell(ctx, "sandbox", "upload", ctx.name, str(ctx.stage_dir / "config/skills"), REMOTE_CONFIG_DIR, "--no-git-ignore")
+        _openshell(ctx, "sandbox", "upload", ctx.name, str(ctx.stage_dir / "config/JIRA.md"), f"{REMOTE_CONFIG_DIR}/JIRA.md", "--no-git-ignore")
+        if not ctx.no_jira:
+            _openshell(ctx, "sandbox", "upload", ctx.name, str(ctx.jira_config), REMOTE_JIRA_CONFIG, "--no-git-ignore")
+    # binary checks
+    r = _openshell(ctx, "sandbox", "exec", "-n", ctx.name, "--", "sh", "-c", "command -v opencode", capture=True)
+    obs = r.stdout.strip()
+    if obs != OPENCODE_BINARY:
+        print(f"sandbox-create: error: OpenCode binary resolves to {obs!r} expected {OPENCODE_BINARY}", file=sys.stderr)
+        return 1
+    if not ctx.config_only and not ctx.no_jira:
+        r2 = _openshell(ctx, "sandbox", "exec", "-n", ctx.name, "--", "sh", "-c", "command -v jira", capture=True)
+        obs2 = r2.stdout.strip()
+        if obs2 != JIRA_BINARY:
+            print(f"sandbox-create: error: jira binary resolves to {obs2!r} expected {JIRA_BINARY}", file=sys.stderr)
+            return 1
+    print(f"sandbox-create: '{ctx.name}' is ready (opencode at {OPENCODE_BINARY})")
+    print(f"  exec:   {ctx.openshell_bin} -g {ctx.gateway_name} --gateway-endpoint {ctx.gateway_endpoint} sandbox exec -n {ctx.name} -- opencode")
+    print(f"  stop:   {ctx.openshell_bin} -g {ctx.gateway_name} --gateway-endpoint {ctx.gateway_endpoint} sandbox stop {ctx.name}")
+    print(f"  start:  {ctx.openshell_bin} -g {ctx.gateway_name} --gateway-endpoint {ctx.gateway_endpoint} sandbox start {ctx.name}")
+    print(f"  delete: {ctx.openshell_bin} -g {ctx.gateway_name} --gateway-endpoint {ctx.gateway_endpoint} sandbox delete {ctx.name}")
+    return 0
+
+def main(argv: Sequence[str] | None = None) -> int:
+    try:
+        ctx = resolve_context(argv, os.environ)
+        return create_sandbox(ctx, os.environ)
+    except SandboxCreateError as e:
+        print(f"sandbox-create: error: {e}", file=sys.stderr)
+        return 1
+
+if __name__ == "__main__":
+    sys.exit(main())
