@@ -45,7 +45,7 @@ def test_sandbox_context_manager_creates_uploads_isolates_and_deletes_on_excepti
     fake_bin = tmp_path / "fake_openshell"
     fake_bin.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\n# simulate tar output empty\nif echo \"$@\" | grep -q \"tar -C\"; then exit 0; fi\n# create succeeds\nexit 0\n")
     fake_bin.chmod(fake_bin.stat().st_mode | stat.S_IEXEC)
-    fake_script = tmp_path / "create-sandbox.sh"
+    fake_script = tmp_path / "sandbox-create"
     fake_script.write_text("#!/bin/sh\necho \"$@\" >> " + str(tmp_path / "create.log") + "\nmkdir -p $(dirname $4 2>/dev/null || true)\nexit 0\n")
     fake_script.chmod(fake_script.stat().st_mode | stat.S_IEXEC)
     agents = tmp_path / "agents"
@@ -54,7 +54,7 @@ def test_sandbox_context_manager_creates_uploads_isolates_and_deletes_on_excepti
     # monkey patch subprocess.run for creation is done via fake script but sandbox ops via fake_bin
     orig_run = subprocess.run
     def fake_run(cmd, **kw):
-        if isinstance(cmd, list) and "create-sandbox.sh" in str(cmd[0]):
+        if isinstance(cmd, list) and "sandbox-create" in str(cmd[0]):
             (tmp_path / "create.log").write_text(" ".join(cmd))
             return subprocess.CompletedProcess(cmd, 0, "", "")
         if isinstance(cmd, list) and cmd[0] == str(fake_bin):
@@ -224,7 +224,7 @@ def test_openshell_sandbox_stages_agents_md_chmod_and_extra_path(tmp_path):
     agents.mkdir()
     (agents / "worker.md").write_text("---\nmodel: foo\n---\nhello")
     (tmp_path / "AGENTS.md").write_text("# rules\n")
-    fake_script = tmp_path / "create-sandbox.sh"
+    fake_script = tmp_path / "sandbox-create"
     fake_script.write_text("#!/bin/sh\nexit 0\n")
     fake_script.chmod(fake_script.stat().st_mode | stat.S_IEXEC)
     calls: list[list[str]] = []
@@ -232,7 +232,7 @@ def test_openshell_sandbox_stages_agents_md_chmod_and_extra_path(tmp_path):
     def fake_run(cmd, **kw):
         if isinstance(cmd, list):
             calls.append(cmd)
-            if "create-sandbox.sh" in str(cmd[0]):
+            if "sandbox-create" in str(cmd[0]):
                 return subprocess.CompletedProcess(cmd, 0, "", "")
             if "opencode run" in " ".join(cmd):
                 return subprocess.CompletedProcess(cmd, 0, stdout=(Path(__file__).parent / "fixtures/opencode_2_4_1_events.jsonl").read_text(), stderr="")
@@ -255,7 +255,7 @@ def test_openshell_sandbox_stages_agents_md_chmod_and_extra_path(tmp_path):
     def fake_run2(cmd, **kw):
         if isinstance(cmd, list):
             calls2.append(cmd)
-            if "create-sandbox.sh" in str(cmd[0]):
+            if "sandbox-create" in str(cmd[0]):
                 return subprocess.CompletedProcess(cmd, 0, "", "")
             if "opencode run" in " ".join(cmd):
                 return subprocess.CompletedProcess(cmd, 0, stdout=(Path(__file__).parent / "fixtures/opencode_2_4_1_events.jsonl").read_text(), stderr="")
@@ -278,7 +278,7 @@ def _capture_runner(tmp_path, **sb_kwargs):
     agents.mkdir(exist_ok=True)
     (agents / "worker.md").write_text("---\nmodel: foo\n---\nhello")
     (tmp_path / "AGENTS.md").write_text("# rules\n")
-    fake_script = tmp_path / "create-sandbox.sh"
+    fake_script = tmp_path / "sandbox-create"
     fake_script.write_text("#!/bin/sh\nexit 0\n")
     fake_script.chmod(fake_script.stat().st_mode | stat.S_IEXEC)
     calls: list[list[str]] = []
@@ -286,7 +286,7 @@ def _capture_runner(tmp_path, **sb_kwargs):
     def fake_run(cmd, **kw):
         if isinstance(cmd, list):
             calls.append(cmd)
-            if "create-sandbox.sh" in str(cmd[0]):
+            if "sandbox-create" in str(cmd[0]):
                 return subprocess.CompletedProcess(cmd, 0, "", "")
             if "opencode run" in " ".join(cmd):
                 return subprocess.CompletedProcess(cmd, 0, stdout=(Path(__file__).parent / "fixtures/opencode_2_4_1_events.jsonl").read_text(), stderr="")
@@ -302,7 +302,7 @@ def test_default_passes_no_jira(tmp_path):
     with mock.patch("openshell_runner.subprocess.run", side_effect=fake_run):
         with OpenShellSandbox(name="test-default", agents_dir=agents, create_script=fake_script, openshell_bin="openshell") as sb:
             pass
-    create_calls = [c for c in calls if "create-sandbox.sh" in str(c[0])]
+    create_calls = [c for c in calls if "sandbox-create" in str(c[0])]
     assert any("--no-jira" in c for c in create_calls)
 
 
@@ -312,26 +312,71 @@ def test_use_jira_omits_no_jira(tmp_path):
     with mock.patch("openshell_runner.subprocess.run", side_effect=fake_run):
         with OpenShellSandbox(name="test-jira", agents_dir=agents, create_script=fake_script, openshell_bin="openshell", use_jira=True) as sb:
             pass
-    create_calls = [c for c in calls if "create-sandbox.sh" in str(c[0])]
+    create_calls = [c for c in calls if "sandbox-create" in str(c[0])]
     assert all("--no-jira" not in c for c in create_calls)
 
 
-def test_create_sandbox_no_jira_still_uploads_jira_md():
-    # create-sandbox.sh with --no-jira must still upload JIRA.md but skip provider and jira config
-    script = Path(__file__).resolve().parents[4] / "k8s/openshell/opencode/create-sandbox.sh"
-    text = script.read_text()
-    # JIRA.md upload lines should NOT be guarded by JIRA_ENABLED check
-    lines = text.splitlines()
-    jira_upload_idx = next(i for i,l in enumerate(lines) if "uploading $CONFIG_DIR/JIRA.md" in l)
-    # ensure not inside if JIRA_ENABLED==1 block counting indentation: look backwards for if JIRA_ENABLED containing --provider
-    # The provider line at ~226 is inside JIRA_ENABLED check, JIRA.md upload at ~245 is outside (after CONFIG_ONLY but before next JIRA_ENABLED if)
-    assert 'JIRA.md' in text
-    # Check structure: CONFIG_ONLY block uploads JIRA.md unconditionally (line after skills upload)
-    # provider jira-cloud only inside JIRA_ENABLED
-    assert '--provider "$JIRA_PROVIDER"' in text or '--provider' in text
-    # ensure JIRA.md upload is before the JIRA_ENABLED-guarded JIRA_CONFIG upload
-    jira_config_upload_idx = next(i for i,l in enumerate(lines) if 'uploading $JIRA_CONFIG' in l or 'REMOTE_JIRA_CONFIG' in l and 'upload' in l.lower())
-    assert jira_upload_idx < jira_config_upload_idx
+def test_openshell_sandbox_default_create_script_and_base_config_resolution(tmp_path, monkeypatch):
+    # default create_script
+    sb = OpenShellSandbox()
+    assert sb.create_script == REPO_ROOT / ".local/bin/sandbox-create"
+    # OPENSHELL_CREATE_BIN precedence
+    monkeypatch.setenv("OPENSHELL_CREATE_BIN", "/tmp/custom-create")
+    monkeypatch.setenv("OPENSHELL_CREATE_SCRIPT", "/tmp/fallback-create")
+    sb2 = OpenShellSandbox()
+    assert str(sb2.create_script) == "/tmp/custom-create"
+    monkeypatch.delenv("OPENSHELL_CREATE_BIN")
+    sb3 = OpenShellSandbox()
+    assert str(sb3.create_script) == "/tmp/fallback-create"
+    monkeypatch.delenv("OPENSHELL_CREATE_SCRIPT")
+    # base config resolution when create_script in .local/bin
+    import unittest.mock as mock
+    fake_bin = tmp_path / "bin" / "sandbox-create"
+    fake_bin.parent.mkdir(parents=True)
+    fake_bin.write_text("#!/bin/sh\nexit 0\n")
+    fake_bin.chmod(fake_bin.stat().st_mode | stat.S_IEXEC)
+    agents = tmp_path / "agents2"
+    agents.mkdir()
+    (agents / "worker.md").write_text("---\nmodel: foo\n---\nhello")
+    calls: list[list[str]] = []
+    def fake_run3(cmd, **kw):
+        if isinstance(cmd, list):
+            calls.append(cmd)
+            if "sandbox-create" in str(cmd[0]):
+                # verify staged config contains OTEL plugin
+                idx = cmd.index("--config") if "--config" in cmd else -1
+                if idx != -1:
+                    staged = Path(cmd[idx+1])
+                    data = json.loads(staged.read_text())
+                    assert any("opencode-plugin-otel" in str(p.get("package","")) for p in data.get("plugins",[]))
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+    with mock.patch("openshell_runner.subprocess.run", side_effect=fake_run3):
+        with OpenShellSandbox(name="test-base", agents_dir=agents, create_script=fake_bin, openshell_bin="openshell") as sb4:
+            pass
+    assert any("sandbox-create" in str(c[0]) for c in calls)
+
+def test_create_sandbox_no_jira_still_uploads_jira_md(tmp_path, monkeypatch):
+    import subprocess, json, stat
+    real_bin = REPO_ROOT / ".local/bin/sandbox-create"
+    # fake openshell that records calls
+    fake_osh = tmp_path / "openshell"
+    log = tmp_path / "calls.log"
+    fake_osh.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\nif echo \"$@\" | grep -q \" sandbox get \"; then exit 1; fi\nif echo \"$@\" | grep -q \"command -v\"; then echo \"/usr/local/bin/opencode\"; exit 0; fi\nexit 0\n")
+    fake_osh.chmod(fake_osh.stat().st_mode | stat.S_IEXEC)
+    # run sandbox-create --no-jira with isolated HOME
+    fake_home = tmp_path / "fake-home"
+    fake_home.mkdir()
+    env = {**os.environ, "HOME": str(fake_home), "OPENSHELL_BIN": str(fake_osh), "AGENTGATEWAY_API_KEY": "test-key"}
+    env.pop("JIRA_CONFIG_FILE", None)
+    result = subprocess.run([str(real_bin), "--no-jira"], capture_output=True, text=True, env=env)
+    assert result.returncode == 0, result.stderr
+    calls = log.read_text() if log.exists() else ""
+    assert "JIRA.md" in calls
+    assert "/sandbox/.config/opencode/JIRA.md" in calls
+    assert "--provider" not in calls
+    assert ".jira/.config.yml" not in calls
 
 def test_use_sandbox_config_omits_config_and_uploads_and_model(tmp_path):
     import unittest.mock as mock
@@ -340,7 +385,7 @@ def test_use_sandbox_config_omits_config_and_uploads_and_model(tmp_path):
         with OpenShellSandbox(name="test-sc", agents_dir=agents, create_script=fake_script, openshell_bin="openshell", use_sandbox_config=True) as sb:
             assert sb.model is None
             sb.run_prompt("/sandbox/work/c", "hello", agent="worker")
-    create_calls = [c for c in calls if "create-sandbox.sh" in str(c[0])]
+    create_calls = [c for c in calls if "sandbox-create" in str(c[0])]
     assert any("--no-jira" in c for c in create_calls)
     assert all("--config" not in c for c in create_calls)
     joined = "\n".join(" ".join(c) for c in calls)

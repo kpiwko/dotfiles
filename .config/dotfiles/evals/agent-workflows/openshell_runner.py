@@ -130,7 +130,18 @@ class OpenShellSandbox:
             self.model = model
         REPO_ROOT = Path(__file__).resolve().parents[4]
         self.agents_dir = agents_dir or Path(os.environ.get("OPENCODE_AGENTS_DIR", str(REPO_ROOT / ".config/opencode/agents")))
-        self.create_script = create_script or Path(os.environ.get("OPENSHELL_CREATE_SCRIPT", str(REPO_ROOT / ".config/k8s/openshell/opencode/create-sandbox.sh")))
+        default_create = (
+            os.environ.get("OPENSHELL_CREATE_BIN")
+            or os.environ.get("OPENSHELL_CREATE_SCRIPT")
+            or str(REPO_ROOT / ".local/bin/sandbox-create")
+        )
+        self.create_script = create_script or Path(default_create)
+        self.base_config_path = Path(
+            os.environ.get(
+                "OPENSHELL_OPENCODE_CONFIG",
+                str(REPO_ROOT / ".config/k8s/openshell/opencode/opencode.json"),
+            )
+        )
         self.openshell_bin = openshell_bin or os.environ.get("OPENSHELL_BIN", "openshell")
         self.gateway_name = gateway_name
         self.gateway_endpoint = gateway_endpoint
@@ -142,7 +153,7 @@ class OpenShellSandbox:
     def _run_create(self, args: list[str], env: dict[str, str]) -> None:
         proc = subprocess.run(args, capture_output=True, text=True, env=env)
         if proc.returncode != 0:
-            raise RuntimeError(f"create-sandbox.sh failed (rc={proc.returncode})\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
+            raise RuntimeError(f"{self.create_script.name} failed (rc={proc.returncode})\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
 
     def __enter__(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -154,7 +165,7 @@ class OpenShellSandbox:
             self._run_create(args, env)
         else:
             staged = Path(self._tmp.name) / "staged-config.json"
-            base = self.create_script.parent / "opencode.json"
+            base = self.base_config_path
             effective_model = self.model or "agentgateway/worker"
             if base.exists():
                 cfg = build_muse_opencode_config(base, effective_model)
