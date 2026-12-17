@@ -65,11 +65,11 @@ sandbox-create [--name NAME] [--gateway-endpoint URL] [--gateway-name NAME]
 | `--name` | `opencode-dev` | DNS-label `^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$`, max 19 chars |
 | `--gateway-endpoint` / `OPENSHELL_GATEWAY_ENDPOINT` | `https://127.0.0.1:17910` | Flag wins over env |
 | `--gateway-name` / `OPENSHELL_GATEWAY_NAME` | `devcluster-k8s` | |
-| `--stage-dir` / `OPENSHELL_OPENCODE_DIR` | `.config/k8s/openshell/opencode` | Resolves `sandbox-policy.yaml`, `opencode.json`, `config/` |
+| `--stage-dir` / `OPENSHELL_OPENCODE_DIR` | `<repo>/.config/k8s/openshell/opencode` (binary-relative) | Resolves `sandbox-policy.yaml`, `opencode.json`, `config/` |
 | `--config` | `opencode.json` next to stage dir | Caller-supplied OpenCode config |
 | `--config-only` | off | Skip `config/` uploads; single `opencode.json` only |
 | `--cpu` | `1` | |
-| `--memory` | `2Gi` | `local-path` PVC, no online expansion |
+| `--memory` | `2Gi` | Memory request/limit (default: 2Gi) |
 | `--jira-provider` / `OPENSHELL_JIRA_PROVIDER` | `jira-cloud` | |
 | `--jira-config` / `JIRA_CONFIG_FILE` | `~/.config/.jira/.config.yml` | `--no-jira` skips provider + config + `jira` check but still uploads `config/JIRA.md` |
 
@@ -82,8 +82,9 @@ openshell -g devcluster-k8s --gateway-endpoint https://127.0.0.1:17910 sandbox e
 openshell -g devcluster-k8s --gateway-endpoint https://127.0.0.1:17910 sandbox stop opencode-dev
 openshell -g devcluster-k8s --gateway-endpoint https://127.0.0.1:17910 sandbox start opencode-dev
 openshell -g devcluster-k8s --gateway-endpoint https://127.0.0.1:17910 sandbox delete opencode-dev
-sandbox exec/stop/start/delete  # shorthand inside helpers
 ```
+
+Every call sends both `-g devcluster-k8s` (selects the mTLS registration) and `--gateway-endpoint https://127.0.0.1:17910` (targets the live loopback NodePort); omitting them targets the host gateway.
 
 Changing any file under `config/` requires `sandbox delete` + recreate, or manual `sandbox upload --no-git-ignore`.
 
@@ -173,7 +174,7 @@ No automatic fallback — fails closed. If image is unusable, fix digest in `~/.
 
 - **`sandbox-create: error: sandbox 'opencode-dev' already exists`** → delete or pass `--name`.
 - **`sandbox-create: error: AGENTGATEWAY_API_KEY is empty`** → `set -a; . ~/.config/k8s/.env; set +a`.
-- **Jira config missing / secret rejected** → check `JIRA_CONFIG_FILE` / `--jira-config`, remove `api_token`/`token`/`password` keys, or use `--no-jira`.
+- **Jira config missing / secret rejected** → check `JIRA_CONFIG_FILE` / `--jira-config`, remove `api_token`/`access_token`/`auth_token`/`token`/`password`/`passwd`/`secret` keys, or use `--no-jira`.
 
 ## Known Limitations
 
