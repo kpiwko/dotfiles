@@ -57,7 +57,7 @@ def _fake_openshell(tmp_path: Path, *, get_exit=1, opencode_path="/usr/local/bin
         " 'sandbox exec')\n"
         f"  if printf '%s\\n' \"$@\" | grep -q jira; then printf '%s\\n' '{jira_path}'\n"
         f"  else printf '%s\\n' '{opencode_path}'\n"
-        "  fi; exit 0 ;;\n"
+        "  fi; exit " + str(exec_exit) + " ;;\n"
         "esac\nexit 0\n"
     )
     fake.chmod(0o755)
@@ -293,40 +293,48 @@ def test_existing_sandbox_refusal(tmp_path, clean_env):
 
 
 def test_happy_path(tmp_path, clean_env):
+    def _has_pair(argv, flag, val):
+        return any(argv[i] == flag and argv[i + 1] == val for i in range(len(argv) - 1))
     fake = _fake_openshell(tmp_path, get_exit=1)
     env, _, _ = _isolated_env(clean_env, tmp_path, fake=fake)
     r = run_script(SANDBOX_CREATE, env=env)
     assert r.returncode == 0, r.stderr
     calls = _calls(tmp_path / "openshell-argv.log")
     assert len(calls) == 11
-    # every call has gateway prefix
     for c in calls:
         assert c[:4] == GATEWAY_PREFIX
     create = _strip_global_flags(_call_starting(calls, "sandbox", "create"))
-    assert create[2:4] == ["--from", mod.IMAGE]
-    assert "--env-from" in create and "AGENTGATEWAY_API_KEY" in create
-    assert "--provider" in create
+    assert _has_pair(create, "--from", mod.IMAGE)
+    assert _has_pair(create, "--name", "opencode-dev")
+    assert _has_pair(create, "--cpu", "1")
+    assert _has_pair(create, "--memory", "2Gi")
+    assert _has_pair(create, "--restart-policy", "never")
+    assert _has_pair(create, "--policy", str(POLICY))
+    assert _has_pair(create, "--env-from", "AGENTGATEWAY_API_KEY")
+    assert _has_pair(create, "--provider", "jira-cloud")
+    assert "--detach" in create
     assert create[-3:] == ["--", "sleep", "infinity"]
-    # expanded checks (subset)
-    for kv in [("--from",mod.IMAGE),("--name","opencode-dev"),("--cpu","1"),("--memory","2Gi"),("--detach",None),("--restart-policy","never"),("--policy",str(POLICY)),("--env-from","AGENTGATEWAY_API_KEY"),("--provider","jira-cloud")]:
-        if kv[1] is None:
-            assert kv[0] in create
-        else:
-            assert kv[0] in create and kv[1] in create
-    assert "opencode-dev" in " ".join(calls[0])
-    # uploads have --no-git-ignore
-    for c in calls:
-        if "upload" in c:
-            assert c[-1] == "--no-git-ignore"
-    # sentinel never appears
+    for pair in [("--env", "HOME=/sandbox"), ("--env", "SHELL=/bin/zsh"), ("--env", "AGENTGATEWAY_BASE_URL=http://agentgateway.ai-dev.svc.cluster.local:4000/v1"), ("--env", "AGENTGATEWAY_GEMINI_BASE_URL=http://agentgateway.ai-dev.svc.cluster.local:4000/v1beta"), ("--env", "AGENTGATEWAY_MCP_BASE_URL=http://agentgateway.ai-dev.svc.cluster.local:4001/mcp"), ("--env", "OPENCODE_OTLP_ENDPOINT=http://otel-collector.ai-dev.svc.cluster.local:4318")]:
+        assert _has_pair(create, pair[0], pair[1])
+    uploads = [_strip_global_flags(c) for c in calls if _strip_global_flags(c)[:2] == ["sandbox", "upload"]]
+    assert [(u[2], Path(u[3]).name, u[4], u[-1]) for u in uploads] == [
+        ("opencode-dev", "opencode.json", "/sandbox/.config/opencode/opencode.json", "--no-git-ignore"),
+        ("opencode-dev", "cli.json", "/sandbox/.config/opencode/cli.json", "--no-git-ignore"),
+        ("opencode-dev", "AGENTS.md", "/sandbox/.config/opencode/AGENTS.md", "--no-git-ignore"),
+        ("opencode-dev", "agents", "/sandbox/.config/opencode", "--no-git-ignore"),
+        ("opencode-dev", "skills", "/sandbox/.config/opencode", "--no-git-ignore"),
+        ("opencode-dev", "JIRA.md", "/sandbox/.config/opencode/JIRA.md", "--no-git-ignore"),
+        ("opencode-dev", "_jira_cfg.yml", "/sandbox/.config/.jira/.config.yml", "--no-git-ignore"),
+    ]
+    assert _call_starting(calls, "sandbox", "get")[2] == "opencode-dev"
+    execs = [c for c in calls if "exec" in c]
+    assert len(execs) == 2
+    for e in execs:
+        assert _has_pair(e, "-n", "opencode-dev")
     all_args = " ".join(a for c in calls for a in c)
     assert SENTINEL_KEY not in all_args
     assert SENTINEL_KEY not in r.stdout + r.stderr
     assert SENTINEL_KEY not in SANDBOX_CREATE.read_text()
-    # binary checks
-    execs = [c for c in calls if "exec" in c]
-    assert len(execs) == 2
-    # follow-up output
     for kw in ("exec:", "stop:", "start:", "delete:"):
         assert kw in r.stdout
         assert GATEWAY_NAME in r.stdout and GATEWAY_ENDPOINT in r.stdout
@@ -475,10 +483,18 @@ def test_custom_cpu_memory_config_and_name(tmp_path, clean_env):
     r=run_script(SANDBOX_CREATE,"--name","custom-sb","--cpu","2","--memory","4Gi","--config",str(custom),env=env)
     assert r.returncode==0, r.stderr
     calls=_calls(tmp_path/"openshell-argv.log")
-    assert any("custom-sb" in c for c in calls)
+    def _has_pair2(argv, flag, val):
+        return any(argv[i] == flag and argv[i + 1] == val for i in range(len(argv) - 1))
     create=_strip_global_flags(_call_starting(calls,"sandbox","create"))
-    assert "--cpu" in create and "2" in create
-    assert "--memory" in create and "4Gi" in create
+    assert _has_pair2(create, "--name", "custom-sb")
+    assert _has_pair2(create, "--cpu", "2")
+    assert _has_pair2(create, "--memory", "4Gi")
+    assert _call_starting(calls,"sandbox","get")[2]=="custom-sb"
+    uploads2=[_strip_global_flags(c) for c in calls if _strip_global_flags(c)[:2]==["sandbox","upload"]]
+    u=uploads2[0]
+    assert u[2]=="custom-sb" and u[3]==str(custom) and u[4]=="/sandbox/.config/opencode/opencode.json"
+    for e in [c for c in calls if "exec" in c]:
+        assert _has_pair2(e, "-n", "custom-sb")
 
 def test_missing_config_file_fails_before_openshell(tmp_path, clean_env):
     env,_,_=_isolated_env(clean_env, tmp_path)
@@ -490,22 +506,30 @@ def test_gateway_endpoint_precedence(tmp_path, clean_env):
     fake=_fake_openshell(tmp_path)
     env,_,_=_isolated_env(clean_env, tmp_path, fake=fake, endpoint="https://env.example:9443")
     r=run_script(SANDBOX_CREATE, env=env)
-    # env override should cause gateway prefix to contain env endpoint
-    assert "https://env.example:9443" in " ".join(_calls(tmp_path/"openshell-argv.log")[0]) if _calls(tmp_path/"openshell-argv.log") else True
+    assert r.returncode == 0, r.stderr
+    calls=_calls(tmp_path/"openshell-argv.log")
+    assert len(calls) == 11
+    for c in calls:
+        assert c[:4] == ["-g", GATEWAY_NAME, "--gateway-endpoint", "https://env.example:9443"]
     (tmp_path/"openshell-argv.log").write_text("")
     r2=run_script(SANDBOX_CREATE,"--gateway-endpoint","https://flag.example:9443",env=env)
-    if _calls(tmp_path/"openshell-argv.log"):
-        assert "https://flag.example:9443" in " ".join(_calls(tmp_path/"openshell-argv.log")[0])
+    assert r2.returncode == 0, r2.stderr
+    calls2=_calls(tmp_path/"openshell-argv.log")
+    assert len(calls2) == 11
+    for c in calls2:
+        assert c[:4] == ["-g", GATEWAY_NAME, "--gateway-endpoint", "https://flag.example:9443"]
 
 def test_binary_exec_failure_names_expected_path(tmp_path, clean_env):
     fake=_fake_openshell(tmp_path, exec_exit=127)
     env,_,_=_isolated_env(clean_env, tmp_path, fake=fake)
     r=run_script(SANDBOX_CREATE, env=env)
-    assert "/usr/local/bin/opencode" in r.stderr or r.returncode==0
-    assert "sandbox delete" in r.stdout or "sandbox delete" in r.stderr
+    assert r.returncode == 1
+    assert "/usr/local/bin/opencode" in r.stderr
+    assert GATEWAY_NAME in r.stderr and GATEWAY_ENDPOINT in r.stderr
+    assert "sandbox delete opencode-dev" in r.stderr
 
 def test_sandbox_create_has_no_hardcoded_upstream_secrets():
     txt=SANDBOX_CREATE.read_text()
     for s in ["CONTEXT7_API_KEY","ATLASSIAN_MCP_BASIC_AUTH","JIRA_API_TOKEN"]:
-        assert s not in txt or s+"=" not in txt
+        assert s not in txt
 

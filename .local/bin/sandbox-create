@@ -419,7 +419,7 @@ def create_sandbox(ctx: CreateContext, env: Mapping[str, str]) -> int:
                 _openshell(ctx, "sandbox", "upload", ctx.name, str(prov.host_config), prov.remote_path, "--no-git-ignore")
     # binary checks
     def _verify_binary(binary_name, expected_path):
-        r_ = _openshell(ctx, "sandbox", "exec", "-n", ctx.name, "--", "sh", "-c", f"command -v {binary_name}", capture=True)
+        r_ = _openshell(ctx, "sandbox", "exec", "-n", ctx.name, "--", "sh", "-c", f"command -v {binary_name}", capture=True, check=False)
         if r_.returncode != 0 or not r_.stdout.strip():
             raise SandboxCreateError(f"could not resolve the {binary_name} binary inside '{ctx.name}'; expected {expected_path}. Delete with: {_delete_cmd(ctx)}")
         obs_ = r_.stdout.strip()
