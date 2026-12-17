@@ -148,13 +148,15 @@ Policy editing:
 
 | Property | Value |
 | --- | --- |
-| Image | `ghcr.io/kpiwko/opencode-sandbox@sha256:166d4087b334cacb61af18301da9c69be059e79400ca321e0af11d3dd427cb68` |
+| Image | `ghcr.io/kpiwko/opencode-sandbox@sha256:b3fb08e87e488267b7fb5602e4d11fd0ae1da9c77f8af211dd81d8ba2bcce80e` |
 | Base | Red Hat UBI9, pinned by digest |
 | OpenCode | `2.5.1` at `/usr/local/bin/opencode` |
 | OTEL plugin | `2.1.0` at `/usr/local/share/opencode/plugins/opencode-plugin-otel` |
 | Workdir | `/sandbox` (runtime UID `10001`, not image `USER sandbox` 998) |
 | Platforms | `linux/amd64`, `linux/arm64` |
-| Extras | `zsh`, `git`, `gh`, `glab`, `tig`, `delta`, `jira` (1.7.0), `pytest` |
+| Extras | `zsh`, `git`, `gh`, `glab`, `tig`, `delta`, `jira` (1.7.0), `make`, `python3.11`, `python3` (3.12), `node` 24 / `npm`, `uv` 0.13.17 (`uvx`), `jq` 1.8.2, `pytest` |
+
+Offline defaults (ADR `0005`): `SANDBOX_ENV` sets `UV_OFFLINE=1`, `UV_PYTHON_DOWNLOADS=never`, `UV_NO_MANAGED_PYTHON=1`, and `PYTEST_WORKERS=2`; toolchains come from `/sandbox/.cache/{wheelhouse,npm}/<slot>/` caches (see ADR `0005`). For larger multi-repo or typecheck workloads, bump to `--cpu 2 --memory 4Gi`.
 
 No automatic fallback — fails closed. If image is unusable, fix digest in `~/.local/bin/sandbox-create` (`IMAGE`) and keep `sandbox-policy.yaml` `binaries[].path` and `opencode.json` plugin path aligned. Image builds from NVIDIA community sandbox base.
 

@@ -155,7 +155,7 @@ SENTINEL_KEY = "sk-agentgateway-sentinel-2f9c1d7b4a"
 
 IMAGE = (
     "ghcr.io/kpiwko/opencode-sandbox@sha256:"
-    "166d4087b334cacb61af18301da9c69be059e79400ca321e0af11d3dd427cb68"
+    "b3fb08e87e488267b7fb5602e4d11fd0ae1da9c77f8af211dd81d8ba2bcce80e"
 )
 
 def test_legacy_create_sandbox_sh_removed():

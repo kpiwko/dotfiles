@@ -314,7 +314,7 @@ def test_happy_path(tmp_path, clean_env):
     assert _has_pair(create, "--provider", "jira-cloud")
     assert "--detach" in create
     assert create[-3:] == ["--", "sleep", "infinity"]
-    for pair in [("--env", "HOME=/sandbox"), ("--env", "SHELL=/bin/zsh"), ("--env", "AGENTGATEWAY_BASE_URL=http://agentgateway.ai-dev.svc.cluster.local:4000/v1"), ("--env", "AGENTGATEWAY_GEMINI_BASE_URL=http://agentgateway.ai-dev.svc.cluster.local:4000/v1beta"), ("--env", "AGENTGATEWAY_MCP_BASE_URL=http://agentgateway.ai-dev.svc.cluster.local:4001/mcp"), ("--env", "OPENCODE_OTLP_ENDPOINT=http://otel-collector.ai-dev.svc.cluster.local:4318")]:
+    for pair in [("--env", "HOME=/sandbox"), ("--env", "SHELL=/bin/zsh"), ("--env", "AGENTGATEWAY_BASE_URL=http://agentgateway.ai-dev.svc.cluster.local:4000/v1"), ("--env", "AGENTGATEWAY_GEMINI_BASE_URL=http://agentgateway.ai-dev.svc.cluster.local:4000/v1beta"), ("--env", "AGENTGATEWAY_MCP_BASE_URL=http://agentgateway.ai-dev.svc.cluster.local:4001/mcp"), ("--env", "OPENCODE_OTLP_ENDPOINT=http://otel-collector.ai-dev.svc.cluster.local:4318"), ("--env", "PYTEST_WORKERS=2"), ("--env", "UV_PYTHON_DOWNLOADS=never"), ("--env", "UV_NO_MANAGED_PYTHON=1"), ("--env", "UV_OFFLINE=1")]:
         assert _has_pair(create, pair[0], pair[1])
     uploads = [_strip_global_flags(c) for c in calls if _strip_global_flags(c)[:2] == ["sandbox", "upload"]]
     assert [(u[2], Path(u[3]).name, u[4], u[-1]) for u in uploads] == [
