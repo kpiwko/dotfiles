@@ -1,0 +1,77 @@
+#!/usr/bin/env zsh
+
+set -u
+set -o pipefail
+
+export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+
+DEFAULT_MODELS="worker spade reviewer"
+MODELS_STR="${FIX_DIACRITICS_MODELS:-$DEFAULT_MODELS}"
+
+AGENTGATEWAY_BASE_URL="${AGENTGATEWAY_BASE_URL:-https://agentgateway.fous.ai/v1}"
+AGENTGATEWAY_API_KEY="${AGENTGATEWAY_API_KEY:-$(security find-generic-password -s agentgateway-api-key -w 2>/dev/null || true)}"
+
+if [[ -z "${AGENTGATEWAY_API_KEY:-}" ]]; then
+  print -u2 "fix-diacritics: AGENTGATEWAY_API_KEY not found in environment or Keychain (service: agentgateway-api-key)"
+  exit 1
+fi
+
+BASE_URL="${AGENTGATEWAY_BASE_URL%/}/chat/completions"
+
+INPUT=$(cat)
+[[ -z "$INPUT" ]] && exit 0
+
+PROMPT=$(printf '%s\n\n%s\n%s\n%s\n%s\n%s\n%s\n\n%s\n%s\n%s' \
+  "Oprav českou diakritiku a českou interpunkci (čárky, tečky, otazníky, vykřičníky atd.) v následujícím textu." \
+  "Důležitá pravidla:" \
+  "- Zachovej úplně všechny prázdné řádky, mezery a odsazení" \
+  "- Zachovej emotikony" \
+  "- Neměň formulaci vět, oprav pouze diakritiku a interpunkci" \
+  "- Nepřidávej žádné vysvětlení" \
+  "- Vrať pouze opravený text bez markdown bloků a bez <text> tagů" \
+  "<text>" \
+  "$INPUT" \
+  "</text>"
+)
+
+typeset -a MODELS
+MODELS=(${=MODELS_STR})
+
+for MODEL in "${MODELS[@]}"; do
+  REQUEST_BODY=$(jq -n \
+    --arg model "$MODEL" \
+    --arg prompt "$PROMPT" \
+    '{
+      model: $model,
+      messages: [{role: "user", content: $prompt}],
+      max_tokens: 4096,
+      stream: false
+    }'
+  )
+
+  RAW_RESPONSE=$(curl --silent --show-error --fail-with-body --connect-timeout 5 --max-time 30 \
+    --request POST \
+    --header "Authorization: Bearer ${AGENTGATEWAY_API_KEY}" \
+    --header "Content-Type: application/json" \
+    --data "$REQUEST_BODY" \
+    "$BASE_URL" 2>&1) || {
+      print -u2 "fix-diacritics: attempt with model '$MODEL' failed (curl error): $RAW_RESPONSE"
+      continue
+    }
+
+  RESPONSE=$(printf '%s' "$RAW_RESPONSE" | jq -er '
+    .choices[0].message.content
+    | select(type == "string" and length > 0)
+    | sub("^[ \\t]*<text>[ \\t]*\\r?\\n?"; "")
+    | sub("\\r?\\n?[ \\t]*</text>[ \\t]*$"; "")
+  ' 2>&1) || {
+    print -u2 "fix-diacritics: attempt with model '$MODEL' failed (no content in response)"
+    continue
+  }
+
+  printf '%s' "$RESPONSE"
+  exit 0
+done
+
+print -u2 "fix-diacritics: all models failed (tried: $MODELS_STR)"
+exit 1
