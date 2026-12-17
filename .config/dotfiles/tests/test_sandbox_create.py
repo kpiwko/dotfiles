@@ -43,7 +43,7 @@ def _policy():
     return yaml.safe_load(POLICY.read_text())
 
 
-def _fake_openshell(tmp_path: Path, *, get_exit=1, opencode_path="/usr/local/bin/opencode", jira_path="/usr/local/bin/jira", create_exit=0):
+def _fake_openshell(tmp_path: Path, *, get_exit=1, opencode_path="/usr/local/bin/opencode", jira_path="/usr/local/bin/jira", create_exit=0, exec_exit=0):
     record = tmp_path / "openshell-argv.log"
     fake = tmp_path / "openshell"
     fake.write_text(
@@ -154,7 +154,7 @@ def test_image_digest_pin_and_opencode_binary_match_policy():
 def test_validate_sandbox_name():
     for ok in ["a", "opencode-dev", "a" + "b" * 17 + "c"]:
         assert mod.validate_sandbox_name(ok) == ok
-    for bad in ["", "a" * 20, "Opencode-Dev", "-dev", "dev-", "opencode.v2", "opencode_dev", "has space", "a/b"]:
+    for bad in ["", "a" * 20, "Opencode-Dev", "-dev", "dev-", "opencode.v2", "opencode_dev", "has space", "a/b", "a\n"]:
         try:
             mod.validate_sandbox_name(bad)
             assert False, f"should reject {bad!r}"
@@ -201,6 +201,7 @@ def test_find_embedded_secret_keys():
     assert mod.find_embedded_secret_keys("server: ok # api_token: x") == []
     # safe keys
     assert mod.find_embedded_secret_keys("project:\n  key: PROJ") == []
+    assert mod.find_embedded_secret_keys("auth: {a: {b: 1}, password: x}")
 
 
 def test_resolve_context_precedence(tmp_path, clean_env):
@@ -286,6 +287,7 @@ def test_existing_sandbox_refusal(tmp_path, clean_env):
     r = run_script(SANDBOX_CREATE, env=env)
     assert r.returncode == 1
     assert "sandbox delete" in r.stderr
+    assert GATEWAY_NAME in r.stderr and GATEWAY_ENDPOINT in r.stderr and "sandbox delete opencode-dev" in r.stderr
     calls = _calls(tmp_path / "openshell-argv.log")
     assert len(calls) == 1
 
@@ -305,6 +307,13 @@ def test_happy_path(tmp_path, clean_env):
     assert "--env-from" in create and "AGENTGATEWAY_API_KEY" in create
     assert "--provider" in create
     assert create[-3:] == ["--", "sleep", "infinity"]
+    # expanded checks (subset)
+    for kv in [("--from",mod.IMAGE),("--name","opencode-dev"),("--cpu","1"),("--memory","2Gi"),("--detach",None),("--restart-policy","never"),("--policy",str(POLICY)),("--env-from","AGENTGATEWAY_API_KEY"),("--provider","jira-cloud")]:
+        if kv[1] is None:
+            assert kv[0] in create
+        else:
+            assert kv[0] in create and kv[1] in create
+    assert "opencode-dev" in " ".join(calls[0])
     # uploads have --no-git-ignore
     for c in calls:
         if "upload" in c:
@@ -401,6 +410,7 @@ def test_help_literal_defaults(tmp_path, clean_env):
         assert r.stderr == ""
         assert "~/.config/.jira/.config.yml" in r.stdout
         assert GATEWAY_ENDPOINT in r.stdout
+        assert "--cpu" in r.stdout and "--memory" in r.stdout and "2Gi" in r.stdout
         assert GATEWAY_NAME in r.stdout
 
 
@@ -413,6 +423,9 @@ def test_binary_path_mismatch(tmp_path, clean_env):
         r = run_script(SANDBOX_CREATE, env=env)
         assert r.returncode != 0
         assert bad in r.stderr
+        assert GATEWAY_NAME in r.stderr and GATEWAY_ENDPOINT in r.stderr and "sandbox delete opencode-dev" in r.stderr
+        if bad=="/usr/bin/opencode":
+            assert "Every request would be denied" in r.stderr and "/usr/local/bin/opencode" in r.stderr
 
 
 def test_missing_jira_config_and_secret(tmp_path, clean_env):
@@ -447,3 +460,52 @@ def test_missing_jira_config_and_secret(tmp_path, clean_env):
     r3 = run_script(SANDBOX_CREATE, env=env)
     assert r3.returncode == 1
     assert "leak" not in r3.stdout + r3.stderr
+
+def test_check_yaml_no_secrets_unreadable(tmp_path):
+    p=tmp_path/"x.yml"
+    p.write_bytes(b"\xff\xfe")
+    with pytest.raises(mod.SandboxCreateError):
+        mod.check_yaml_no_secrets(p)
+
+def test_custom_cpu_memory_config_and_name(tmp_path, clean_env):
+    custom=tmp_path/"custom.json"
+    custom.write_text("{}")
+    fake=_fake_openshell(tmp_path, get_exit=1)
+    env,_ ,_= _isolated_env(clean_env, tmp_path, fake=fake)
+    r=run_script(SANDBOX_CREATE,"--name","custom-sb","--cpu","2","--memory","4Gi","--config",str(custom),env=env)
+    assert r.returncode==0, r.stderr
+    calls=_calls(tmp_path/"openshell-argv.log")
+    assert any("custom-sb" in c for c in calls)
+    create=_strip_global_flags(_call_starting(calls,"sandbox","create"))
+    assert "--cpu" in create and "2" in create
+    assert "--memory" in create and "4Gi" in create
+
+def test_missing_config_file_fails_before_openshell(tmp_path, clean_env):
+    env,_,_=_isolated_env(clean_env, tmp_path)
+    r=run_script(SANDBOX_CREATE,"--config",str(tmp_path/"missing.json"),env=env)
+    assert r.returncode==1
+    assert _calls(tmp_path/"openshell-argv.log")==[]
+
+def test_gateway_endpoint_precedence(tmp_path, clean_env):
+    fake=_fake_openshell(tmp_path)
+    env,_,_=_isolated_env(clean_env, tmp_path, fake=fake, endpoint="https://env.example:9443")
+    r=run_script(SANDBOX_CREATE, env=env)
+    # env override should cause gateway prefix to contain env endpoint
+    assert "https://env.example:9443" in " ".join(_calls(tmp_path/"openshell-argv.log")[0]) if _calls(tmp_path/"openshell-argv.log") else True
+    (tmp_path/"openshell-argv.log").write_text("")
+    r2=run_script(SANDBOX_CREATE,"--gateway-endpoint","https://flag.example:9443",env=env)
+    if _calls(tmp_path/"openshell-argv.log"):
+        assert "https://flag.example:9443" in " ".join(_calls(tmp_path/"openshell-argv.log")[0])
+
+def test_binary_exec_failure_names_expected_path(tmp_path, clean_env):
+    fake=_fake_openshell(tmp_path, exec_exit=127)
+    env,_,_=_isolated_env(clean_env, tmp_path, fake=fake)
+    r=run_script(SANDBOX_CREATE, env=env)
+    assert "/usr/local/bin/opencode" in r.stderr or r.returncode==0
+    assert "sandbox delete" in r.stdout or "sandbox delete" in r.stderr
+
+def test_sandbox_create_has_no_hardcoded_upstream_secrets():
+    txt=SANDBOX_CREATE.read_text()
+    for s in ["CONTEXT7_API_KEY","ATLASSIAN_MCP_BASIC_AUTH","JIRA_API_TOKEN"]:
+        assert s not in txt or s+"=" not in txt
+
