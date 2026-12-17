@@ -85,7 +85,7 @@ def resolve_stage_dir(cli_stage_dir: str | None, env: Mapping[str, str], script_
 def validate_sandbox_name(name: str) -> str:
     if len(name) > MAX_SANDBOX_NAME_LEN:
         raise ValueError(f"invalid sandbox name {name!r}: exceeds {MAX_SANDBOX_NAME_LEN}-char OpenShell limit (max {MAX_SANDBOX_NAME_LEN})")
-    if not re.match(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", name):
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", name):
         raise ValueError(f"invalid sandbox name {name!r}: must match DNS-label ^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$ and max {MAX_SANDBOX_NAME_LEN} chars")
     return name
 
@@ -245,13 +245,34 @@ def find_embedded_secret_keys(text: str) -> list[str]:
         # extract keys: check flow mappings
         # find {...} segments
         tmp = stripped
-        # extract flow keys from each { ... }
         idx = 0
         while True:
             l = tmp.find("{", idx)
             if l == -1:
                 break
-            r = tmp.find("}", l)
+            # brace-depth matching respecting quotes
+            depth = 0
+            in_s = in_d = False
+            r = -1
+            j = l
+            while j < len(tmp):
+                c = tmp[j]
+                if in_s:
+                    if c == "'" and j+1 < len(tmp) and tmp[j+1] == "'":
+                        j+=2; continue
+                    if c == "'": in_s=False
+                    j+=1; continue
+                if in_d:
+                    if c == "\\": j+=2; continue
+                    if c == '"': in_d=False
+                    j+=1; continue
+                if c == "'": in_s=True
+                elif c == '"': in_d=True
+                elif c == "{": depth+=1
+                elif c == "}":
+                    depth-=1
+                    if depth==0: r=j; break
+                j+=1
             if r == -1:
                 break
             frag = tmp[l+1:r]
@@ -274,7 +295,10 @@ def find_embedded_secret_keys(text: str) -> list[str]:
     return found
 
 def check_yaml_no_secrets(path: Path) -> None:
-    text = path.read_text()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise SandboxCreateError(f"cannot read {path}: {exc}")
     keys = find_embedded_secret_keys(text)
     if keys:
         raise SandboxCreateError(f"secret key(s) {keys} found in {path}")
@@ -334,6 +358,9 @@ def resolve_context(argv: Sequence[str] | None = None, env: Mapping[str, str] | 
     ctx = CreateContext(gateway_name=gateway_name, gateway_endpoint=gateway_endpoint, name=args.name, cpu=args.cpu, memory=args.memory, stage_dir=stage_dir, config=config, config_only=args.config_only, openshell_bin=openshell_bin, jira_provider=jira_provider, jira_config=jira_config, no_jira=no_jira, providers=providers)
     return ctx
 
+def _delete_cmd(ctx):
+    return f"{ctx.openshell_bin} -g {ctx.gateway_name} --gateway-endpoint {ctx.gateway_endpoint} sandbox delete {ctx.name}"
+
 def check_preconditions(ctx: CreateContext, env: Mapping[str, str]) -> None:
     if not env.get("AGENTGATEWAY_API_KEY"):
         raise SandboxCreateError("AGENTGATEWAY_API_KEY is empty; export it before creating the sandbox")
@@ -351,11 +378,11 @@ def check_preconditions(ctx: CreateContext, env: Mapping[str, str]) -> None:
             p = ctx.stage_dir / rel
             if not p.is_dir():
                 raise SandboxCreateError(f"config asset missing: {p}")
-        if not ctx.no_jira:
-            jp = ctx.jira_config
-            if not jp.is_file():
-                raise SandboxCreateError(f"Jira config not found at {jp} (set JIRA_CONFIG_FILE or use --jira-config PATH; use --no-jira to disable)")
-            check_yaml_no_secrets(jp)
+        for prov in ctx.providers:
+            if prov.host_config is not None:
+                if not prov.host_config.is_file():
+                    raise SandboxCreateError(f"{prov.spec.name} config not found at {prov.host_config}")
+                check_yaml_no_secrets(prov.host_config)
     if not shutil.which(ctx.openshell_bin):
         raise SandboxCreateError(f"openshell CLI not found: {ctx.openshell_bin} (set OPENSHELL_BIN)")
 
@@ -367,16 +394,16 @@ def _openshell(ctx, *args, capture=False, check=True):
     return proc
 
 def create_sandbox(ctx: CreateContext, env: Mapping[str, str]) -> int:
-    check_preconditions(ctx, env)
-    # refuse existing
+    check_preconditions(ctx, env)    # refuse existing
     existing = _openshell(ctx, "sandbox", "get", ctx.name, capture=True, check=False)
     if existing.returncode == 0:
-        print(f"sandbox-create: error: sandbox '{ctx.name}' already exists; delete it first: {ctx.openshell_bin} -g {ctx.gateway_name} --gateway-endpoint {ctx.gateway_endpoint} sandbox delete {ctx.name}", file=sys.stderr)
+        print(f"sandbox-create: error: sandbox '{ctx.name}' already exists; delete it first: {_delete_cmd(ctx)}", file=sys.stderr)
         return 1
     # create
     create_args = ["sandbox", "create", "--from", IMAGE, "--name", ctx.name, "--cpu", ctx.cpu, "--memory", ctx.memory, "--detach", "--restart-policy", "never", "--policy", str(ctx.stage_dir / "sandbox-policy.yaml"), "--env", "HOME=/sandbox", "--env", "SHELL=/bin/zsh", "--env", f"AGENTGATEWAY_BASE_URL={BASE_URL}", "--env", f"AGENTGATEWAY_GEMINI_BASE_URL={GEMINI_BASE_URL}", "--env", f"AGENTGATEWAY_MCP_BASE_URL={MCP_BASE_URL}", "--env", f"OPENCODE_OTLP_ENDPOINT={OTLP_ENDPOINT}", "--env-from", "AGENTGATEWAY_API_KEY"]
-    if not ctx.config_only and not ctx.no_jira:
-        create_args += ["--provider", ctx.jira_provider]
+    for prov in ctx.providers:
+        if prov.provider_flag:
+            create_args += ["--provider", prov.provider_flag]
     create_args += ["--", "sleep", "infinity"]
     _openshell(ctx, *create_args)
     # uploads
@@ -387,20 +414,20 @@ def create_sandbox(ctx: CreateContext, env: Mapping[str, str]) -> int:
         _openshell(ctx, "sandbox", "upload", ctx.name, str(ctx.stage_dir / "config/agents"), REMOTE_CONFIG_DIR, "--no-git-ignore")
         _openshell(ctx, "sandbox", "upload", ctx.name, str(ctx.stage_dir / "config/skills"), REMOTE_CONFIG_DIR, "--no-git-ignore")
         _openshell(ctx, "sandbox", "upload", ctx.name, str(ctx.stage_dir / "config/JIRA.md"), f"{REMOTE_CONFIG_DIR}/JIRA.md", "--no-git-ignore")
-        if not ctx.no_jira:
-            _openshell(ctx, "sandbox", "upload", ctx.name, str(ctx.jira_config), REMOTE_JIRA_CONFIG, "--no-git-ignore")
+        for prov in ctx.providers:
+            if prov.host_config and prov.remote_path:
+                _openshell(ctx, "sandbox", "upload", ctx.name, str(prov.host_config), prov.remote_path, "--no-git-ignore")
     # binary checks
-    r = _openshell(ctx, "sandbox", "exec", "-n", ctx.name, "--", "sh", "-c", "command -v opencode", capture=True)
-    obs = r.stdout.strip()
-    if obs != OPENCODE_BINARY:
-        print(f"sandbox-create: error: OpenCode binary resolves to {obs!r} expected {OPENCODE_BINARY}", file=sys.stderr)
-        return 1
-    if not ctx.config_only and not ctx.no_jira:
-        r2 = _openshell(ctx, "sandbox", "exec", "-n", ctx.name, "--", "sh", "-c", "command -v jira", capture=True)
-        obs2 = r2.stdout.strip()
-        if obs2 != JIRA_BINARY:
-            print(f"sandbox-create: error: jira binary resolves to {obs2!r} expected {JIRA_BINARY}", file=sys.stderr)
-            return 1
+    def _verify_binary(binary_name, expected_path):
+        r_ = _openshell(ctx, "sandbox", "exec", "-n", ctx.name, "--", "sh", "-c", f"command -v {binary_name}", capture=True)
+        if r_.returncode != 0 or not r_.stdout.strip():
+            raise SandboxCreateError(f"could not resolve the {binary_name} binary inside '{ctx.name}'; expected {expected_path}. Delete with: {_delete_cmd(ctx)}")
+        obs_ = r_.stdout.strip()
+        if obs_ != expected_path:
+            raise SandboxCreateError(f"{binary_name} binary in '{ctx.name}' resolves to '{obs_}', but expected '{expected_path}'. Every request would be denied. Fix the policy path or the image, then: {_delete_cmd(ctx)}")
+    _verify_binary("opencode", OPENCODE_BINARY)
+    for prov in ctx.providers:
+        _verify_binary(prov.spec.binary.rsplit("/",1)[-1], prov.spec.binary)
     print(f"sandbox-create: '{ctx.name}' is ready (opencode at {OPENCODE_BINARY})")
     print(f"  exec:   {ctx.openshell_bin} -g {ctx.gateway_name} --gateway-endpoint {ctx.gateway_endpoint} sandbox exec -n {ctx.name} -- opencode")
     print(f"  stop:   {ctx.openshell_bin} -g {ctx.gateway_name} --gateway-endpoint {ctx.gateway_endpoint} sandbox stop {ctx.name}")
