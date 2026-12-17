@@ -10,7 +10,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-IMAGE = "ghcr.io/kpiwko/opencode-sandbox@sha256:166d4087b334cacb61af18301da9c69be059e79400ca321e0af11d3dd427cb68"
+IMAGE = "ghcr.io/kpiwko/opencode-sandbox@sha256:b3fb08e87e488267b7fb5602e4d11fd0ae1da9c77f8af211dd81d8ba2bcce80e"
 OPENCODE_BINARY = "/usr/local/bin/opencode"
 JIRA_BINARY = "/usr/local/bin/jira"
 SANDBOX_HOME = "/sandbox"
@@ -19,7 +19,7 @@ REMOTE_CONFIG = "/sandbox/.config/opencode/opencode.json"
 REMOTE_JIRA_CONFIG = "/sandbox/.config/.jira/.config.yml"
 MAX_SANDBOX_NAME_LEN = 19
 NAME_MAX_LEN = 19
-SANDBOX_ENV = {"HOME": "/sandbox", "SHELL": "/bin/zsh", "AGENTGATEWAY_BASE_URL": "http://agentgateway.ai-dev.svc.cluster.local:4000/v1", "AGENTGATEWAY_GEMINI_BASE_URL": "http://agentgateway.ai-dev.svc.cluster.local:4000/v1beta", "AGENTGATEWAY_MCP_BASE_URL": "http://agentgateway.ai-dev.svc.cluster.local:4001/mcp", "OPENCODE_OTLP_ENDPOINT": "http://otel-collector.ai-dev.svc.cluster.local:4318"}
+SANDBOX_ENV = {"HOME": "/sandbox", "SHELL": "/bin/zsh", "AGENTGATEWAY_BASE_URL": "http://agentgateway.ai-dev.svc.cluster.local:4000/v1", "AGENTGATEWAY_GEMINI_BASE_URL": "http://agentgateway.ai-dev.svc.cluster.local:4000/v1beta", "AGENTGATEWAY_MCP_BASE_URL": "http://agentgateway.ai-dev.svc.cluster.local:4001/mcp", "OPENCODE_OTLP_ENDPOINT": "http://otel-collector.ai-dev.svc.cluster.local:4318", "PYTEST_WORKERS": "2", "UV_PYTHON_DOWNLOADS": "never", "UV_NO_MANAGED_PYTHON": "1", "UV_OFFLINE": "1"}
 BASE_URL = "http://agentgateway.ai-dev.svc.cluster.local:4000/v1"
 GEMINI_BASE_URL = "http://agentgateway.ai-dev.svc.cluster.local:4000/v1beta"
 MCP_BASE_URL = "http://agentgateway.ai-dev.svc.cluster.local:4001/mcp"
@@ -400,7 +400,10 @@ def create_sandbox(ctx: CreateContext, env: Mapping[str, str]) -> int:
         print(f"sandbox-create: error: sandbox '{ctx.name}' already exists; delete it first: {_delete_cmd(ctx)}", file=sys.stderr)
         return 1
     # create
-    create_args = ["sandbox", "create", "--from", IMAGE, "--name", ctx.name, "--cpu", ctx.cpu, "--memory", ctx.memory, "--detach", "--restart-policy", "never", "--policy", str(ctx.stage_dir / "sandbox-policy.yaml"), "--env", "HOME=/sandbox", "--env", "SHELL=/bin/zsh", "--env", f"AGENTGATEWAY_BASE_URL={BASE_URL}", "--env", f"AGENTGATEWAY_GEMINI_BASE_URL={GEMINI_BASE_URL}", "--env", f"AGENTGATEWAY_MCP_BASE_URL={MCP_BASE_URL}", "--env", f"OPENCODE_OTLP_ENDPOINT={OTLP_ENDPOINT}", "--env-from", "AGENTGATEWAY_API_KEY"]
+    create_args: list[str] = ["sandbox", "create", "--from", IMAGE, "--name", ctx.name, "--cpu", ctx.cpu, "--memory", ctx.memory, "--detach", "--restart-policy", "never", "--policy", str(ctx.stage_dir / "sandbox-policy.yaml")]
+    for k, v in SANDBOX_ENV.items():
+        create_args += ["--env", f"{k}={v}"]
+    create_args += ["--env-from", "AGENTGATEWAY_API_KEY"]
     for prov in ctx.providers:
         if prov.provider_flag:
             create_args += ["--provider", prov.provider_flag]
