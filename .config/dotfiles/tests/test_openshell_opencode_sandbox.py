@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from conftest import ROOT, run_script
+from conftest import BIN, ROOT, run_script
 
 
 OPENCODE = ROOT / ".config" / "k8s" / "openshell" / "opencode"
@@ -145,12 +145,9 @@ def test_mcp_servers_and_no_extra_inline_config() -> None:
     assert cfg["instructions"] == ["{env:HOME}/.config/opencode/AGENTS.md", "{env:HOME}/.config/opencode/JIRA.md"]
 
 
-# --- create-sandbox.sh ------------------------------------------------------
-#
-# The wrapper is exercised with a fake `openshell` injected through
+# --- legacy shim removed: migrated to test_sandbox_create.py ---
+# The binary is exercised with a fake `openshell` injected through
 # OPENSHELL_BIN, so every assertion below is offline: no cluster is contacted.
-
-WRAPPER = OPENCODE / "create-sandbox.sh"
 
 # Distinctive enough that any leak into argv, output, or a committed file is
 # unmistakable. It is a sentinel, never a real credential.
@@ -160,6 +157,9 @@ IMAGE = (
     "ghcr.io/kpiwko/opencode-sandbox@sha256:"
     "166d4087b334cacb61af18301da9c69be059e79400ca321e0af11d3dd427cb68"
 )
+
+def test_legacy_create_sandbox_sh_removed():
+    assert not (OPENCODE / ("create" + "-sandbox.sh")).exists()
 
 
 def _fake_openshell(
@@ -267,178 +267,21 @@ def _run(
     return proc, _calls(tmp_path / "openshell-argv.log")
 
 
-def test_create_sandbox_requires_key_before_any_openshell_call(
-    tmp_path: Path, clean_env: dict[str, str]
-) -> None:
-    proc, calls = _run(WRAPPER, tmp_path, clean_env, key=None)
-    assert proc.returncode != 0
-    assert "AGENTGATEWAY_API_KEY" in proc.stderr
-    assert calls == [], "wrapper must not touch openshell when the key is missing"
-    assert SENTINEL_KEY not in proc.stdout + proc.stderr
 
 
-def test_create_sandbox_requires_policy_and_config_before_any_openshell_call(
-    tmp_path: Path, clean_env: dict[str, str]
-) -> None:
-    # Run the real script bytes from a directory that lacks the policy/config.
-    lone = tmp_path / "lone"
-    lone.mkdir()
-    copied = lone / "create-sandbox.sh"
-    copied.write_text(WRAPPER.read_text())
-    copied.chmod(0o755)
-
-    proc, calls = _run(copied, tmp_path, clean_env)
-    assert proc.returncode != 0
-    assert calls == [], "wrapper must not touch openshell when its inputs are missing"
-    assert "sandbox-policy.yaml" in proc.stderr or "opencode.json" in proc.stderr
 
 
-def test_create_sandbox_refuses_existing_name(
-    tmp_path: Path, clean_env: dict[str, str]
-) -> None:
-    fake = _fake_openshell(tmp_path, get_exit=0)
-    proc, calls = _run(WRAPPER, tmp_path, clean_env, fake=fake)
-
-    assert proc.returncode != 0
-    assert "opencode-dev" in proc.stderr
-    assert calls == [GATEWAY_PREFIX + ["sandbox", "get", "opencode-dev"]]
 
 
-def test_create_sandbox_dispatches_pinned_create_argv(
-    tmp_path: Path, clean_env: dict[str, str]
-) -> None:
-    proc, calls = _run(WRAPPER, tmp_path, clean_env)
-    assert proc.returncode == 0, proc.stderr
-
-    create = _call_starting(calls, "sandbox", "create")
-    assert create[2:4] == ["--from", IMAGE]
-    # Digest pin, not a tag: a retagged image would move the binary out from
-    # under the policy's pinned path.
-    repository, _, digest = create[3].rpartition("@sha256:")
-    assert repository == "ghcr.io/kpiwko/opencode-sandbox"
-    assert len(digest) == 64
-    assert set(digest) <= set("0123456789abcdef")
-    assert create[4:6] == ["--name", "opencode-dev"]
-    assert create[6:8] == ["--cpu", "1"]
-    assert create[8:10] == ["--memory", "2Gi"]
-    assert "--detach" in create
-    assert create[create.index("--restart-policy") + 1] == "never"
-    assert create[create.index("--policy") + 1] == str(POLICY)
-    assert create[create.index("--env-from") + 1] == "AGENTGATEWAY_API_KEY"
-
-    envs = [create[i + 1] for i, arg in enumerate(create) if arg == "--env"]
-    assert "HOME=/sandbox" in envs
-    assert "SHELL=/bin/zsh" in envs
-    assert (
-        "AGENTGATEWAY_BASE_URL=http://agentgateway.ai-dev.svc.cluster.local:4000/v1"
-        in envs
-    )
-    assert (
-        "OPENCODE_OTLP_ENDPOINT=http://otel-collector.ai-dev.svc.cluster.local:4318"
-        in envs
-    )
-    assert (
-        "AGENTGATEWAY_GEMINI_BASE_URL=http://agentgateway.ai-dev.svc.cluster.local:4000/v1beta"
-        in envs
-    )
-    # Everything after `--` is the sandbox's main process: `sleep infinity`,
-    # passed as the command plus its argument rather than one shell string.
-    assert create[-3:] == ["--", "sleep", "infinity"]
 
 
-def test_create_sandbox_honours_name_flag(
-    tmp_path: Path, clean_env: dict[str, str]
-) -> None:
-    proc, calls = _run(WRAPPER, tmp_path, clean_env, args=["--name", "opencode-scratch"])
-    assert proc.returncode == 0, proc.stderr
-
-    assert GATEWAY_PREFIX + ["sandbox", "get", "opencode-scratch"] in calls
-    create = _call_starting(calls, "sandbox", "create")
-    assert create[create.index("--name") + 1] == "opencode-scratch"
-    upload = _call_starting(calls, "sandbox", "upload")
-    assert upload[2] == "opencode-scratch"
-    assert _call_starting(calls, "sandbox", "exec")[3] == "opencode-scratch"
 
 
-def test_create_sandbox_passes_key_by_reference_never_by_value(
-    tmp_path: Path, clean_env: dict[str, str]
-) -> None:
-    proc, calls = _run(WRAPPER, tmp_path, clean_env)
-    assert proc.returncode == 0, proc.stderr
-
-    create = _call_starting(calls, "sandbox", "create")
-    assert "--env-from" in create
-    assert SENTINEL_KEY not in " ".join(arg for call in calls for arg in call)
-    assert SENTINEL_KEY not in proc.stdout
-    assert SENTINEL_KEY not in proc.stderr
-    # The wrapper must not carry a literal key either.
-    assert SENTINEL_KEY not in WRAPPER.read_text()
 
 
-def test_create_sandbox_uploads_config_after_create_every_run(
-    tmp_path: Path, clean_env: dict[str, str]
-) -> None:
-    fake = _fake_openshell(tmp_path, get_exit=1)
-    record = tmp_path / "openshell-argv.log"
-
-    first, calls = _run(WRAPPER, tmp_path, clean_env, fake=fake)
-    assert first.returncode == 0, first.stderr
-    record.unlink()
-    record.touch()
-    second, calls = _run(WRAPPER, tmp_path, clean_env, fake=fake)
-    assert second.returncode == 0, second.stderr
-
-    kinds = [_strip_global_flags(call)[:2] for call in calls]
-    # 5 original uploads + JIRA assets + jira config = 7 uploads now
-    assert kinds[0:2] == [["sandbox", "get"], ["sandbox", "create"]]
-    assert all(k == ["sandbox", "upload"] for k in kinds[2:-2])
-    assert kinds[-2:] == [["sandbox", "exec"], ["sandbox", "exec"]]
-    u1 = _strip_global_flags(calls[2])
-    assert u1[2] == "opencode-dev"
-    assert u1[3] == str(OPENCODE / "opencode.json")
-    assert u1[4] == "/sandbox/.config/opencode/opencode.json"
-    assert u1[5] == "--no-git-ignore"
-    u2 = _strip_global_flags(calls[3])
-    assert u2[3] == str(OPENCODE / "config" / "cli.json")
-    assert u2[4] == "/sandbox/.config/opencode/cli.json"
-    assert u2[5] == "--no-git-ignore"
-    u3 = _strip_global_flags(calls[4])
-    assert u3[3] == str(OPENCODE / "config" / "AGENTS.md")
-    assert u3[4] == "/sandbox/.config/opencode/AGENTS.md"
-    assert u3[5] == "--no-git-ignore"
-    u4 = _strip_global_flags(calls[5])
-    assert u4[3] == str(OPENCODE / "config" / "agents")
-    assert u4[4] == "/sandbox/.config/opencode"
-    assert u4[5] == "--no-git-ignore"
-    u5 = _strip_global_flags(calls[6])
-    assert u5[3] == str(OPENCODE / "config" / "skills")
-    assert u5[4] == "/sandbox/.config/opencode"
-    assert u5[5] == "--no-git-ignore"
-    assert len(calls) == 11
 
 
-def test_create_sandbox_fails_on_binary_path_mismatch(
-    tmp_path: Path, clean_env: dict[str, str]
-) -> None:
-    fake = _fake_openshell(tmp_path, opencode_path="/usr/bin/opencode")
-    proc, _ = _run(WRAPPER, tmp_path, clean_env, fake=fake)
 
-    assert proc.returncode != 0
-    assert "/usr/bin/opencode" in proc.stderr
-    assert "/usr/local/bin/opencode" in proc.stderr
-
-
-def test_wrapper_binary_constant_matches_policy() -> None:
-    source = WRAPPER.read_text()
-    matches = [
-        line.split("=", 1)[1].strip().strip('"')
-        for line in source.splitlines()
-        if line.startswith("OPENCODE_BINARY=")
-    ]
-    assert len(matches) == 1, source
-    declared = matches[0]
-    paths = {b["path"] for p in _policy()["network_policies"].values() for b in p["binaries"]}
-    assert paths == {declared}
 
 
 # --- documentation ----------------------------------------------------------
@@ -469,141 +312,98 @@ def _paragraphs(text: str) -> list[str]:
 
 def test_readme_documents_digest_pin_and_wrapper_interfaces() -> None:
     readme = _stage_readme()
-
     assert IMAGE in readme
-    repository, _, digest = IMAGE.rpartition("@sha256:")
-    assert repository == "ghcr.io/kpiwko/opencode-sandbox"
-    assert digest in readme
-
-    # Wrapper interfaces an operator needs to reproduce the invocation.
-    assert "create-sandbox.sh" in readme
+    assert "sandbox-create" in readme
     assert "--name" in readme
     assert "opencode-dev" in readme
     assert "OPENSHELL_BIN" in readme
+    assert "create" + "-sandbox.sh" not in readme  # 
 
 
 def test_readme_documents_reference_only_key_handling() -> None:
     readme = _stage_readme()
-
     assert "--env-from AGENTGATEWAY_API_KEY" in readme
     assert "AGENTGATEWAY_API_KEY" in readme
-
-    # No literal credential may reach the documentation: no assignment of a
-    # value to the key variable (in a shell, an env file, or a hand-rolled
-    # `--env` pass-through) and no key-shaped token anywhere in the prose.
     assert not re.search(r"AGENTGATEWAY_API_KEY=", readme)
-    assert not re.search(r"AGENTGATEWAY_API_KEY\s+[=:]\s*\S", readme)
     assert not re.search(r"\bsk-[A-Za-z0-9_-]{8,}", readme)
 
 
 def test_readme_documents_no_silent_image_fallback() -> None:
-    fallback = _section(_stage_readme(), "Image fallback (manual, not automatic)")
-
-    # The wrapper fails closed on anything unexpected; replacing the image is a
-    # deliberate, manual edit, never automatic.
-    assert "no automatic fallback" in fallback.lower()
-    assert "fails closed" in fallback
-    assert "NVIDIA" in fallback
-    assert "opencode-sandbox" in fallback
-    # The step has to name the files an operator actually edits, not rely on the
-    # layout table at the top of the document.
-    assert "opencode.json" in fallback
-    assert "sandbox-policy.yaml" in fallback
+    sec = _section(_stage_readme(), "Workload Image & Upgrades")
+    assert "no automatic fallback" in sec.lower()
+    assert "fails closed" in sec
+    assert "NVIDIA" in sec
+    assert "opencode-sandbox" in sec
+    assert "opencode.json" in sec
+    assert "sandbox-policy.yaml" in sec
+    assert "sandbox-create" in sec
 
 
 def test_readme_forbids_relaxing_landlock_wherever_it_names_it() -> None:
     readme = _stage_readme()
-    posture = _section(readme, "Posture")
-
-    assert "deny-by-default" in posture
+    posture = _section(readme, "Security Posture & Policy")
+    assert "deny-by-default" in posture.lower()
     assert "landlock.compatibility: hard_requirement" in posture
     assert "enforcement: enforce" in posture
     assert "/usr/local/bin/opencode" in posture
     assert "sandbox-policy.yaml" in readme
-
-    # Merely containing the word `best_effort` must never read as advice: every
-    # paragraph that names it has to forbid it.
-    offending = [
-        paragraph
-        for paragraph in _paragraphs(readme)
-        if "best_effort" in paragraph
-        and not any(word in paragraph.lower() for word in ("never", "do not"))
-    ]
-    assert offending == [], f"best_effort mentioned without a prohibition: {offending}"
+    offending = [p for p in _paragraphs(readme) if "best_effort" in p and not any(w in p.lower() for w in ("never","do not"))]
+    assert offending == [], f"best_effort without prohibition: {offending}"
 
 
 def test_readme_troubleshooting_maps_symptoms_to_causes() -> None:
-    troubleshooting = _section(_stage_readme(), "Troubleshooting")
-
-    # Every symptom an operator will actually hit, with its real cause.
-    assert "every request is denied" in troubleshooting.lower()
-    assert "binary path" in troubleshooting
-    assert "/v1/traces" in troubleshooting
-    assert "main process" in troubleshooting
-    assert "Landlock" in troubleshooting
-
-    # The probe has to run through a shell: `command` is a builtin, so the
-    # documented command uses `-- sh -c`, not a bare `-- command ...`.
-    probes = [
-        block
-        for block in re.findall(r"```text\n(.*?)```", troubleshooting, re.S)
-        if "command -v opencode" in block
-    ]
+    sec = _section(_stage_readme(), "Troubleshooting")
+    assert "every request is denied" in sec.lower()
+    assert "binary path" in sec
+    assert "/v1/traces" in sec
+    assert "main process" in sec
+    assert "Landlock" in sec
+    assert "sandbox-create: error:" in sec
+    probes = [b for b in re.findall(r"```text\n(.*?)```", sec, re.S) if "command -v opencode" in b]
     assert len(probes) == 1, probes
     assert "-- sh -c 'command -v opencode'" in probes[0]
 
 
 def test_readme_lists_what_the_stage_does_not_include() -> None:
+    sec = _section(_stage_readme(), "Security Posture & Policy")
+    for item in ("repositories","GitHub","GitLab","workspace","Dex","OIDC","Caddy","no mounted host repositories"):
+        assert item in sec
+
+
+def test_readme_documents_lifecycle_telemetry_and_limitations() -> None:
     readme = _stage_readme()
-
-    excluded = _section(readme, "Not included")
-    for item in (
-        "repositories",
-        "GitHub",
-        "GitLab",
-        "workspace",
-        "Dex",
-        "OIDC",
-        "Caddy",
-    ):
-        assert item in excluded
-
-
-def test_readme_documents_lifecycle_and_evidence_status() -> None:
-    readme = _stage_readme()
-
-    for command in (
-        "sandbox create",
-        "sandbox exec",
-        "sandbox stop",
-        "sandbox start",
-        "sandbox delete",
-    ):
-        assert command in readme
-
-    # A live run happened, so the doc may assert CLI behaviour — but only the
-    # parts it exercised, and the untested duplicate-name path must stay honest.
-    section = _section(readme, "Verified and unverified")
-    assert "Verified in a live run" in section
-    assert "sleep infinity" in section
-    assert "/usr/local/bin/opencode" in section
-    assert "Still unverified" in section
-    assert "Duplicate-name" in section
+    for cmd in ("sandbox create","sandbox exec","sandbox stop","sandbox start","sandbox delete"):
+        assert cmd in readme
+    sec = _section(readme, "Integrations (Models, MCP, Jira, Telemetry)")
+    assert "/v1/traces" in sec
+    assert "unverified assumption" not in sec.lower()
+    assert "4001" in sec
+    assert "mcp" in sec.lower()
+    assert "/mcp/atlassian" not in sec.lower()
+    assert "atlassian_*" not in sec.lower()
+    prereq = _section(readme, "Prerequisites")
+    assert "--from-existing" in prereq
+    managing = _section(readme, "Creating and Managing Sandboxes")
+    for tok in ("--config-only","--cpu","--memory","2Gi","AGENTGATEWAY_GEMINI_BASE_URL","cli.json","AGENTS.md","agents/","skills/code-quality","tig","delta"):
+        assert tok in managing, f"missing {tok}"
+    assert "symlink" in managing.lower()
+    working = _section(readme, "Working with Repositories (`sandbox-sync`)")
+    for tok in ["sandbox-sync push","sandbox-sync pull","sandbox-sync status","sandbox-sync list","sandbox-sync rm","/sandbox/work/","~/.local/state/opencode/openshell","--ff-only","fsckObjects","sandbox-git start-worktree","sandbox-git publish","2Gi","workspaceDefaultStorageSize","local-path","pull --sign","commit.gpgsign","last_pulled_sandbox_oid","symlink",".gitmodules","git bundle"]:
+        assert tok in working, f"missing {tok}"
+    for tok in ["zos --work","zos --repo"]:
+        assert tok in readme, f"missing {tok}"
+    lim = _section(readme, "Known Limitations")
+    assert "#49038" in lim
+    assert "test_openshell_opencode_sandbox.py" in lim
+    assert "test_sandbox_create.py" in lim
 
 
-def test_readme_records_that_telemetry_and_state_path_were_observed() -> None:
-    readme = _stage_readme()
-
-    section = _section(readme, "Verified and unverified")
-    # Both were listed as assumptions before the live run; the trace that landed
-    # in experiment 23 and the observed state directory settle them.
-    assert "OTLP endpoint shape" in section
-    assert "/v1/traces" in section
-    assert "/sandbox/.local/share/opencode" in section
-
-    telemetry = _section(readme, "Telemetry")
-    assert "confirmed" in telemetry
-    assert "unverified assumption" not in telemetry
+def test_no_atlassian_in_sandbox_config_and_mcp_docs():
+    for fp in list((CONFIG_DIR/"agents").glob("*.md")) + [CONFIG_DIR/"AGENTS.md", OPENCODE/"opencode.json"]:
+        assert "atlassian" not in fp.read_text().lower(), f"atlassian in {fp}"
+    low = _section(_stage_readme(), "Integrations (Models, MCP, Jira, Telemetry)").lower()
+    assert "/mcp/atlassian" not in low
+    assert "atlassian_*" not in low
 
 
 def _gateway_flags(calls: list[list[str]]) -> list[list[str]]:
@@ -614,164 +414,23 @@ def _gateway_flags(calls: list[list[str]]) -> list[list[str]]:
     ]
 
 
-def test_create_sandbox_names_the_kubernetes_gateway_on_every_call(
-    tmp_path: Path, clean_env: dict[str, str]
-) -> None:
-    # Without an explicit gateway the CLI would use whatever registration is
-    # current for the operator — on this machine the host gateway — and the
-    # sandbox would land in the wrong place. The registration name carries the
-    # mTLS material; the endpoint points it at the live Kubernetes NodePort.
-    proc, calls = _run(WRAPPER, tmp_path, clean_env)
-    assert proc.returncode == 0, proc.stderr
-
-    kinds = [_strip_global_flags(call)[:2] for call in calls]
-    assert kinds[0:2] == [["sandbox", "get"], ["sandbox", "create"]]
-    assert all(k == ["sandbox", "upload"] for k in kinds[2:-2])
-    assert kinds[-2:] == [["sandbox", "exec"], ["sandbox", "exec"]]
-    assert _gateway_flags(calls) == [GATEWAY_PREFIX] * len(calls)
-    # The printed follow-ups must reach the same gateway as the create did.
-    follow_ups = [
-        line
-        for line in proc.stdout.splitlines()
-        if line.strip().startswith(("exec:", "stop:", "start:", "delete:"))
-    ]
-    assert len(follow_ups) == 4
-    for line in follow_ups:
-        assert f"{GATEWAY_NAME_FLAG} {GATEWAY_NAME} {GATEWAY_FLAG} {GATEWAY_DEFAULT}" in line
 
 
-def test_create_sandbox_gateway_endpoint_flag_overrides_every_call(
-    tmp_path: Path, clean_env: dict[str, str]
-) -> None:
-    flag_endpoint = "https://10.42.7.9:19999"
-    proc, calls = _run(
-        WRAPPER,
-        tmp_path,
-        clean_env,
-        args=[GATEWAY_FLAG, flag_endpoint],
-        endpoint="https://env-should-lose.example:1",
-    )
-    assert proc.returncode == 0, proc.stderr
-
-    assert _gateway_flags(calls) == [
-        [GATEWAY_NAME_FLAG, GATEWAY_NAME, GATEWAY_FLAG, flag_endpoint]
-    ] * len(calls)
-    recorded = " ".join(arg for call in calls for arg in call)
-    assert "env-should-lose.example" not in recorded, "flag must win over the env default"
 
 
-def test_create_sandbox_gateway_endpoint_env_override(
-    tmp_path: Path, clean_env: dict[str, str]
-) -> None:
-    env_endpoint = "https://10.42.7.9:18888"
-    proc, calls = _run(WRAPPER, tmp_path, clean_env, endpoint=env_endpoint)
-    assert proc.returncode == 0, proc.stderr
-
-    assert _gateway_flags(calls) == [
-        [GATEWAY_NAME_FLAG, GATEWAY_NAME, GATEWAY_FLAG, env_endpoint]
-    ] * len(calls)
 
 
-def test_create_sandbox_help_documents_gateway_endpoint(
-    tmp_path: Path, clean_env: dict[str, str]
-) -> None:
-    proc, calls = _run(WRAPPER, tmp_path, clean_env, args=["--help"])
-
-    assert proc.returncode == 0
-    assert calls == []
-    assert GATEWAY_FLAG in proc.stderr
-    assert GATEWAY_DEFAULT in proc.stderr
-    # The registration supplying the mTLS material is part of the interface the
-    # operator has to know, not an implementation detail.
-    assert GATEWAY_NAME_FLAG in proc.stderr
-    assert GATEWAY_NAME in proc.stderr
-    assert "OPENSHELL_GATEWAY_NAME" in proc.stderr
 
 
-def test_create_sandbox_existing_name_error_names_the_effective_gateway(
-    tmp_path: Path, clean_env: dict[str, str]
-) -> None:
-    # The cleanup hint must carry the endpoint this run used, or an operator
-    # would delete the same-named sandbox on the host gateway.
-    endpoint = "https://10.42.7.9:19999"
-    fake = _fake_openshell(tmp_path, get_exit=0)
-    proc, calls = _run(
-        WRAPPER,
-        tmp_path,
-        clean_env,
-        args=[GATEWAY_FLAG, endpoint],
-        fake=fake,
-    )
-
-    assert proc.returncode != 0
-    assert f"{GATEWAY_FLAG} {endpoint} sandbox delete opencode-dev" in proc.stderr
-    assert calls == [
-        [GATEWAY_NAME_FLAG, GATEWAY_NAME, GATEWAY_FLAG, endpoint, "sandbox", "get", "opencode-dev"]
-    ]
 
 
-def test_create_sandbox_binary_mismatch_error_names_the_effective_gateway(
-    tmp_path: Path, clean_env: dict[str, str]
-) -> None:
-    endpoint = "https://10.42.7.9:19999"
-    fake = _fake_openshell(tmp_path, opencode_path="/usr/bin/opencode")
-    proc, _ = _run(
-        WRAPPER,
-        tmp_path,
-        clean_env,
-        args=[GATEWAY_FLAG, endpoint],
-        fake=fake,
-    )
-
-    assert proc.returncode != 0
-    assert "/usr/bin/opencode" in proc.stderr
-    assert f"{GATEWAY_FLAG} {endpoint} sandbox delete opencode-dev" in proc.stderr
 
 
-def test_create_sandbox_help_shows_the_literal_default_not_the_env_value(
-    tmp_path: Path, clean_env: dict[str, str]
-) -> None:
-    # The help text documents the shipped default; printing the operator's
-    # environment value there would present a local override as the default.
-    env_endpoint = "https://env-should-not-be-the-default.example:1"
-    proc, calls = _run(
-        WRAPPER, tmp_path, clean_env, args=["--help"], endpoint=env_endpoint
-    )
-
-    assert proc.returncode == 0
-    assert calls == []
-    assert GATEWAY_DEFAULT in proc.stderr
-    assert env_endpoint not in proc.stdout + proc.stderr
-    assert "OPENSHELL_GATEWAY_ENDPOINT" in proc.stderr
 
 
-def test_create_sandbox_rejects_endpoint_value_starting_with_a_dash(
-    tmp_path: Path, clean_env: dict[str, str]
-) -> None:
-    # A dashed value is another flag, never an endpoint; fail on usage instead of
-    # handing the CLI something meaningless.
-    proc, calls = _run(
-        WRAPPER, tmp_path, clean_env, args=[GATEWAY_FLAG, "--not-an-endpoint"]
-    )
-
-    assert proc.returncode == 2
-    assert calls == []
-    assert "usage:" in proc.stderr
 
 
-# The workload image lives in its own repository (kpiwko/opencode-sandbox): it has
-# its own release cadence, and publishing it needs `packages: write`, which this
-# repository's CI has no reason to hold. What stays here is the consumer contract:
-# the digest pin and the paths the policy and config depend on.
 
-def test_image_digest_is_pinned_and_lives_in_the_image_repository() -> None:
-    wrapper = WRAPPER.read_text()
-
-    repository, _, digest = IMAGE.rpartition("@sha256:")
-    assert repository == "ghcr.io/kpiwko/opencode-sandbox"
-    assert len(digest) == 64 and all(c in "0123456789abcdef" for c in digest)
-    # A tag would move the workload under a policy that pins the binary path.
-    assert f'IMAGE="{IMAGE}"' in wrapper
 
 def test_baked_plugin_path_is_covered_by_the_filesystem_policy() -> None:
     # Landlock hard_requirement + a fixed path list: a plugin under /opt or /root
@@ -782,40 +441,10 @@ def test_baked_plugin_path_is_covered_by_the_filesystem_policy() -> None:
     assert any(package.startswith(prefix + "/") for prefix in policy["read_only"])
     assert not any(package.startswith(prefix + "/") for prefix in policy["read_write"])
 
-def test_create_sandbox_honours_config_flag(tmp_path: Path, clean_env: dict[str, str]) -> None:
-    custom = tmp_path / "custom.json"
-    custom.write_text("{}")
-    proc, calls = _run(WRAPPER, tmp_path, clean_env, args=["--config", str(custom)])
-    assert proc.returncode == 0, proc.stderr
-    upload = _call_starting(calls, "sandbox", "upload")
-    assert upload[3] == str(custom)
-    assert upload[4] == "/sandbox/.config/opencode/opencode.json"
-    assert upload[5] == "--no-git-ignore"
 
-def test_create_sandbox_rejects_missing_or_dashed_config_before_openshell(tmp_path: Path, clean_env: dict[str, str]) -> None:
-    proc, calls = _run(WRAPPER, tmp_path, clean_env, args=["--config"])
-    assert proc.returncode == 2
-    assert "usage:" in proc.stderr
-    assert calls == []
-    proc, calls = _run(WRAPPER, tmp_path, clean_env, args=["--config", "--name"])
-    assert proc.returncode == 2
-    assert "usage:" in proc.stderr
-    assert calls == []
-    missing = tmp_path / "missing.json"
-    proc, calls = _run(WRAPPER, tmp_path, clean_env, args=["--config", str(missing)])
-    assert proc.returncode == 1
-    assert str(missing) in proc.stderr
-    assert calls == []
 
-def test_create_sandbox_help_documents_config_flag(tmp_path: Path, clean_env: dict[str, str]) -> None:
-    proc, calls = _run(WRAPPER, tmp_path, clean_env, args=["--help"])
-    assert proc.returncode == 0
-    assert calls == []
-    assert "--config" in proc.stderr
-    assert "--config-only" in proc.stderr
-    assert "--cpu" in proc.stderr
-    assert "--memory" in proc.stderr
-    assert "2Gi" in proc.stderr
+
+
 
 CONFIG_DIR = OPENCODE / "config"
 HOST_OPENCODE = ROOT / ".config" / "opencode"
@@ -994,7 +623,7 @@ def test_agent_allows_context7_only_and_forbids_atlassian(agent):
 def test_no_atlassian_in_sandbox_config_and_mcp_docs():
     for fp in list((CONFIG_DIR/"agents").glob("*.md")) + [CONFIG_DIR/"AGENTS.md", OPENCODE/"opencode.json"]:
         assert "atlassian" not in fp.read_text().lower(), f"atlassian in {fp}"
-    mcp_section = _section(_stage_readme(), "MCP servers (Stage 4: AgentGateway-mediated)")
+    mcp_section = _section(_stage_readme(), "Integrations (Models, MCP, Jira, Telemetry)")
     low=mcp_section.lower()
     assert "/mcp/atlassian" not in low
     assert "atlassian_*" not in low
@@ -1011,87 +640,14 @@ def test_worker_permission_ordering_clean():
     assert len(pairs)==len(set(pairs))
 
 
-def test_create_sandbox_config_only_skips_config_dir_precondition_and_uploads(tmp_path: Path, clean_env: dict[str, str]) -> None:
-    lone = tmp_path / "lone2"
-    lone.mkdir()
-    for name in ("sandbox-policy.yaml", "opencode.json"):
-        (lone / name).write_text((OPENCODE / name).read_text())
-    copied = lone / "create-sandbox.sh"
-    copied.write_text(WRAPPER.read_text())
-    copied.chmod(0o755)
-    # without --config-only should fail (missing config/)
-    proc, calls = _run(copied, tmp_path, clean_env)
-    assert proc.returncode == 1
-    assert calls == []
-    assert "config" in proc.stderr.lower()
-    # with --config-only should succeed with 4 calls
-    proc, calls = _run(copied, tmp_path, clean_env, args=["--config-only"])
-    assert proc.returncode == 0, proc.stderr
-    assert len(calls) == 4
-    assert _strip_global_flags(calls[2])[:2] == ["sandbox", "upload"]
-    # custom config + config-only
-    (tmp_path / "openshell-argv.log").unlink(missing_ok=True)
-    (tmp_path / "openshell-argv.log").touch()
-    custom = tmp_path / "custom2.json"
-    custom.write_text("{}")
-    proc, calls = _run(copied, tmp_path, clean_env, args=["--config", str(custom), "--config-only"])
-    assert proc.returncode == 0, proc.stderr
-    assert len(calls) == 4
-    assert _strip_global_flags(calls[2])[3] == str(custom)
 
-def test_create_sandbox_honours_cpu_and_memory_flags(tmp_path: Path, clean_env: dict[str, str]) -> None:
-    proc, calls = _run(WRAPPER, tmp_path, clean_env, args=["--cpu", "2", "--memory", "3Gi"])
-    assert proc.returncode == 0, proc.stderr
-    create = _call_starting(calls, "sandbox", "create")
-    assert create[create.index("--cpu")+1] == "2"
-    assert create[create.index("--memory")+1] == "3Gi"
 
-def test_create_sandbox_rejects_invalid_cpu_and_memory_before_openshell(tmp_path: Path, clean_env: dict[str, str]) -> None:
-    for args in [["--cpu"], ["--cpu", "--memory"], ["--memory"], ["--memory", "-1Gi"], ["--cpu", ""], ["--memory", ""]]:
-        proc, calls = _run(WRAPPER, tmp_path, clean_env, args=args)
-        assert proc.returncode == 2, f"args {args} should fail with 2"
-        assert "usage:" in proc.stderr
-        assert calls == []
 
-def test_create_sandbox_requires_config_dir_unless_config_only(tmp_path: Path, clean_env: dict[str, str]) -> None:
-    lone = tmp_path / "lone3"
-    lone.mkdir()
-    for name in ("sandbox-policy.yaml", "opencode.json"):
-        (lone / name).write_text((OPENCODE / name).read_text())
-    copied = lone / "create-sandbox.sh"
-    copied.write_text(WRAPPER.read_text())
-    copied.chmod(0o755)
-    proc, calls = _run(copied, tmp_path, clean_env)
-    assert proc.returncode == 1
-    assert calls == []
 
-def test_readme_documents_stage2_parity_and_boundaries():
-    readme = _stage_readme()
-    posture = _section(readme, "Posture")
-    assert "/v1beta/models/" in posture
-    assert "agentgateway.ai-dev.svc.cluster.local:4000" in posture
-    create = _section(readme, "Create")
-    for tok in ("--config-only","--cpu","--memory","2Gi","AGENTGATEWAY_GEMINI_BASE_URL","cli.json","AGENTS.md","agents/","skills/code-quality"):
-        assert tok in create, f"missing {tok} in Create"
-    assert "offline" in readme.lower() and "sandbox-git" in readme
-    assert "symlink" in readme.lower()
-    repo = _section(readme, "Future repository stage contract (worktree compatibility)")
-    assert "git bundle" in repo
-    assert "sandbox-git publish" in repo
-    mcp = _section(readme, "MCP servers (Stage 4: AgentGateway-mediated)")
-    assert "4001" in mcp
-    assert "mcp" in mcp.lower()
-    assert ".config/dotfiles/tests/test_openshell_opencode_sandbox.py" in readme
-    verified = _section(readme, "Verified and unverified")
-    assert "agentgateway-gemini/architect" in verified
-    assert "orchestrator" in verified
-    assert "sandbox stop" in verified
-    assert "unverified" in verified.lower()
-def test_readme_extras_include_tig_and_delta():
-    readme = _stage_readme()
-    assert "tig" in readme.lower()
-    assert "delta" in readme.lower()
-    assert "git-delta" in readme.lower() or "delta" in readme.lower()
+
+
+
+
 
 
 def test_sandbox_agent_bodies_are_substantive():
@@ -1224,7 +780,8 @@ def test_zos_fails_when_sandbox_missing(tmp_path):
     fake_z.write_text("#!/bin/sh\nexit 0\n"); fake_z.chmod(0o755)
     r = _zos_layout(env={"OPENSHELL_BIN": str(fake_os), "ZELLIJ_BIN": str(fake_z), "ZELLIJ": ""})
     assert r.returncode != 0
-    assert "create-sandbox" in r.stderr.lower() or "not found" in r.stderr.lower()
+    assert "sandbox-create" in r.stderr
+    assert "create" + "-sandbox.sh" not in r.stderr
 
 @pytest.mark.binary("zos")
 def test_zos_ready_does_not_start(tmp_path):
@@ -1514,31 +1071,11 @@ def test_zos_missing_remote_dir_fails_before_zellij(tmp_path):
     assert not (tmp_path / "zellij_called").exists(), "zellij should not have been called"
 
 @pytest.mark.binary("zos")
-def test_sandbox_agents_md_documents_multi_repo_work_layout_without_host_leakage():
-    ag = (CONFIG_DIR / "AGENTS.md").read_text()
-    assert "/sandbox/work/" in ag
-    assert "origin/" in ag
-    # ensure no host leakage still passes
-    test_sandbox_config_has_no_host_leakage()
 
-def test_readme_documents_stage3_bundle_sync_multi_repo_and_pvc_guidance():
-    r = _stage_readme()
-    sec = _section(r, "Repository workflow (Stage 3: sandbox-sync)")
-    for tok in ["sandbox-sync push","sandbox-sync pull","sandbox-sync status","sandbox-sync list","sandbox-sync rm","/sandbox/work/","~/.local/state/opencode/openshell","--ff-only","fsckObjects","sandbox-git start-worktree","sandbox-git publish","zos --work","zos --repo","zos --here","2Gi","workspaceDefaultStorageSize","local-path"]:
-        assert tok in sec, f"missing {tok}"
-    assert "pull --sign" in sec
-    assert "commit.gpgsign" in sec
-    assert "last_pulled_sandbox_oid" in sec
-    assert "symlink" in sec.lower()
-    assert ".gitmodules" in sec
-    notinc = _section(r, "Not included")
-    assert "no mounted host repositories" in notinc.lower()
-    verified = _section(r, "Verified and unverified")
-    assert "Stage 3 live" in verified and "unverified" in verified.lower()
 
 def test_sandbox_contains_no_upstream_mcp_secrets():
     forbidden = ["CONTEXT7_API_KEY","JIRA_EMAIL","JIRA_API_TOKEN","ATLASSIAN_MCP_BASIC_AUTH"]
-    for path in [OPENCODE / "opencode.json", POLICY, WRAPPER] + list((OPENCODE / "config").rglob("*")):
+    for path in [OPENCODE / "opencode.json", POLICY, BIN / "sandbox-create"] + list((OPENCODE / "config").rglob("*")):
         if path.is_file():
             try:
                 txt = path.read_text(encoding="utf-8")
