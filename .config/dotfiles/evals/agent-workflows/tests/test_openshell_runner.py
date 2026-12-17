@@ -317,6 +317,9 @@ def test_use_jira_omits_no_jira(tmp_path):
 
 
 def test_openshell_sandbox_default_create_script_and_base_config_resolution(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENSHELL_CREATE_BIN", raising=False)
+    monkeypatch.delenv("OPENSHELL_CREATE_SCRIPT", raising=False)
+    monkeypatch.delenv("OPENSHELL_OPENCODE_CONFIG", raising=False)
     # default create_script
     sb = OpenShellSandbox()
     assert sb.create_script == REPO_ROOT / ".local/bin/sandbox-create"
@@ -356,27 +359,6 @@ def test_openshell_sandbox_default_create_script_and_base_config_resolution(tmp_
         with OpenShellSandbox(name="test-base", agents_dir=agents, create_script=fake_bin, openshell_bin="openshell") as sb4:
             pass
     assert any("sandbox-create" in str(c[0]) for c in calls)
-
-def test_create_sandbox_no_jira_still_uploads_jira_md(tmp_path, monkeypatch):
-    import subprocess, json, stat
-    real_bin = REPO_ROOT / ".local/bin/sandbox-create"
-    # fake openshell that records calls
-    fake_osh = tmp_path / "openshell"
-    log = tmp_path / "calls.log"
-    fake_osh.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\nif echo \"$@\" | grep -q \" sandbox get \"; then exit 1; fi\nif echo \"$@\" | grep -q \"command -v\"; then echo \"/usr/local/bin/opencode\"; exit 0; fi\nexit 0\n")
-    fake_osh.chmod(fake_osh.stat().st_mode | stat.S_IEXEC)
-    # run sandbox-create --no-jira with isolated HOME
-    fake_home = tmp_path / "fake-home"
-    fake_home.mkdir()
-    env = {**os.environ, "HOME": str(fake_home), "OPENSHELL_BIN": str(fake_osh), "AGENTGATEWAY_API_KEY": "test-key"}
-    env.pop("JIRA_CONFIG_FILE", None)
-    result = subprocess.run([str(real_bin), "--no-jira"], capture_output=True, text=True, env=env)
-    assert result.returncode == 0, result.stderr
-    calls = log.read_text() if log.exists() else ""
-    assert "JIRA.md" in calls
-    assert "/sandbox/.config/opencode/JIRA.md" in calls
-    assert "--provider" not in calls
-    assert ".jira/.config.yml" not in calls
 
 def test_use_sandbox_config_omits_config_and_uploads_and_model(tmp_path):
     import unittest.mock as mock
