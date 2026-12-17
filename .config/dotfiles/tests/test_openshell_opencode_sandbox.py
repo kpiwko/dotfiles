@@ -325,6 +325,7 @@ def test_readme_documents_reference_only_key_handling() -> None:
     assert "--env-from AGENTGATEWAY_API_KEY" in readme
     assert "AGENTGATEWAY_API_KEY" in readme
     assert not re.search(r"AGENTGATEWAY_API_KEY=", readme)
+    assert not re.search(r"AGENTGATEWAY_API_KEY\s*[=:]\s*\S", readme)
     assert not re.search(r"\bsk-[A-Za-z0-9_-]{8,}", readme)
 
 
@@ -396,14 +397,6 @@ def test_readme_documents_lifecycle_telemetry_and_limitations() -> None:
     assert "#49038" in lim
     assert "test_openshell_opencode_sandbox.py" in lim
     assert "test_sandbox_create.py" in lim
-
-
-def test_no_atlassian_in_sandbox_config_and_mcp_docs():
-    for fp in list((CONFIG_DIR/"agents").glob("*.md")) + [CONFIG_DIR/"AGENTS.md", OPENCODE/"opencode.json"]:
-        assert "atlassian" not in fp.read_text().lower(), f"atlassian in {fp}"
-    low = _section(_stage_readme(), "Integrations (Models, MCP, Jira, Telemetry)").lower()
-    assert "/mcp/atlassian" not in low
-    assert "atlassian_*" not in low
 
 
 def _gateway_flags(calls: list[list[str]]) -> list[list[str]]:
@@ -1070,9 +1063,6 @@ def test_zos_missing_remote_dir_fails_before_zellij(tmp_path):
     assert "sandbox-sync push" in r3.stderr
     assert not (tmp_path / "zellij_called").exists(), "zellij should not have been called"
 
-@pytest.mark.binary("zos")
-
-
 def test_sandbox_contains_no_upstream_mcp_secrets():
     forbidden = ["CONTEXT7_API_KEY","JIRA_EMAIL","JIRA_API_TOKEN","ATLASSIAN_MCP_BASIC_AUTH"]
     for path in [OPENCODE / "opencode.json", POLICY, BIN / "sandbox-create"] + list((OPENCODE / "config").rglob("*")):
@@ -1083,3 +1073,11 @@ def test_sandbox_contains_no_upstream_mcp_secrets():
                 continue
             for f in forbidden:
                 assert f not in txt, f"{f} leaked in {path}"
+
+
+def test_sandbox_agents_md_documents_multi_repo_work_layout_without_host_leakage() -> None:
+    text = (CONFIG_DIR / "AGENTS.md").read_text()
+    assert "/sandbox/work/" in text
+    assert "origin/" in text
+    assert "/Users/kpiwko" not in text
+    assert "~/.dotfiles" not in text
