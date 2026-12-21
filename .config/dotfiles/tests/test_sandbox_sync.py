@@ -1106,3 +1106,162 @@ def test_linked_worktree_collision_hint(tmp_path: Path) -> None:
     assert subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt1)], capture_output=True,text=True,env=env).returncode==0
     r=subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt2)], capture_output=True,text=True,env=env)
     assert r.returncode!=0 and "--dest" in r.stderr and "service-feat2" in r.stderr
+
+# --- Slice 2 Task 3b: stage-deps ---
+def test_stage_deps_detect_ecosystems_and_project_dir(tmp_path: Path) -> None:
+    import importlib.util, importlib.machinery
+    loader = importlib.machinery.SourceFileLoader("sandbox_sync_sd1", str(BIN))
+    spec = importlib.util.spec_from_loader("sandbox_sync_sd1", loader)
+    mod = importlib.util.module_from_spec(spec)
+    _sys.modules[loader.name]=mod
+    loader.exec_module(mod)
+    pr, wt = init_host_repo_and_worktree(tmp_path/"sd_eco", branch="feat/sd")
+    # none
+    try:
+        mod.detect_ecosystems(wt, "auto")
+        assert False
+    except Exception as e:
+        assert "no ecosystem" in str(e).lower()
+    # uv
+    (wt/"pyproject.toml").write_text("[project]\nname='x'\n")
+    assert mod.detect_ecosystems(wt, "auto")==["uv"]
+    # npm additionally
+    (wt/"package.json").write_text('{}')
+    assert set(mod.detect_ecosystems(wt, "auto"))=={"uv","npm"}
+    # explicit mismatch
+    empty = tmp_path/"empty_proj"
+    empty.mkdir()
+    try:
+        mod.detect_ecosystems(empty, "uv")
+        assert False
+    except Exception as e:
+        assert "uv" in str(e).lower()
+    try:
+        mod.detect_ecosystems(empty, "npm")
+        assert False
+    except Exception as e:
+        assert "npm" in str(e).lower()
+    # traversal rejected
+    try:
+        mod.resolve_project_dir(wt, "..")
+        assert False
+    except Exception as e:
+        assert "escapes" in str(e).lower()
+    try:
+        mod.resolve_project_dir(wt, "/etc")
+        assert False
+    except Exception as e:
+        assert "escapes" in str(e).lower()
+
+def test_stage_deps_default_image_reads_sandbox_create_and_env_override(tmp_path: Path) -> None:
+    import importlib.util, importlib.machinery
+    loader = importlib.machinery.SourceFileLoader("sandbox_sync_sd2", str(BIN))
+    spec = importlib.util.spec_from_loader("sandbox_sync_sd2", loader)
+    mod = importlib.util.module_from_spec(spec)
+    _sys.modules[loader.name]=mod
+    loader.exec_module(mod)
+    img = mod.resolve_default_sandbox_image(env={})
+    # reads from sibling file
+    sibling = BIN.parent / "sandbox-create"
+    assert img in sibling.read_text()
+    # env override
+    assert mod.resolve_default_sandbox_image(env={"OPENSHELL_SANDBOX_IMAGE":"myimg:1"})=="myimg:1"
+
+def _make_fake_podman_and_openshell(tmp_path: Path, fake_home: Path | None = None):
+    podman_log = tmp_path / "podman.log"
+    podman_log.write_text("")
+    openshell_log = tmp_path / "openshell-argv.log"
+    openshell_log.write_text("")
+    state = tmp_path / "phase_state"
+    state.write_text("Ready")
+    podman = tmp_path / "podman"
+    podman.write_text(f"#!/bin/sh\nfor a in \"$@\"; do printf 'ARG %s\\n' \"$a\" >> \"{podman_log}\"; done\n# simulate uv/npm cache population\nfor a in \"$@\"; do case \"$a\" in /out) :;; esac; done\n# Find mounted out dir via -v args: look for :/out\nOUT=\"\"\nfor arg in \"$@\"; do case \"$arg\" in *:\\/out) OUT=$(echo \"$arg\" | cut -d: -f1);; esac; done\nif [ -n \"$OUT\" ] && [ -d \"$OUT\" ]; then mkdir -p \"$OUT\"/uv-cache \"$OUT\"/npm-cache; echo dummy > \"$OUT\"/uv-cache/cached; echo dummy > \"$OUT\"/npm-cache/cached; fi\nexit 0\n")
+    podman.chmod(0o755)
+    openshell = tmp_path / "openshell"
+    openshell.write_text(f"#!/bin/sh\nset -u\n{{ printf 'BEGIN\\n'; for a in \"$@\"; do printf 'ARG %s\\n' \"$a\"; done; printf 'END\\n'; }} >> \"{openshell_log}\"\nwhile [ $# -ge 2 ] && {{ [ \"$1\" = \"-g\" ] || [ \"$1\" = \"--gateway-endpoint\" ]; }}; do shift 2; done\nif [ \"${{1:-}}\" = \"sandbox\" ] && [ \"${{2:-}}\" = \"get\" ]; then CUR=$(cat \"{state}\"); printf 'Sandbox:\\n  Name: %s\\n  Phase: %s\\n' \"${{3:-mysandbox}}\" \"$CUR\"; exit 0; fi\nif [ \"${{1:-}}\" = \"sandbox\" ] && [ \"${{2:-}}\" = \"upload\" ]; then mkdir -p \"$(dirname \"$5\")\" && cp \"$4\" \"$5\"; exit 0; fi\nif [ \"${{1:-}}\" = \"sandbox\" ] && [ \"${{2:-}}\" = \"exec\" ]; then while [ $# -gt 0 ] && [ \"$1\" != \"--\" ]; do shift; done; [ $# -gt 0 ] && shift; exec \"$@\"; fi\nexit 0\n")
+    openshell.chmod(0o755)
+    return podman, openshell, podman_log, openshell_log
+
+def test_stage_deps_uv_fake_container_and_openshell(tmp_path: Path) -> None:
+    pr, wt = init_host_repo_and_worktree(tmp_path/"sd_uv", branch="feat/sd_uv")
+    (wt/"pyproject.toml").write_text("[project]\nname='x'\n")
+    (wt/"uv.lock").write_text("lock")
+    fl = tmp_path/"findlinks"
+    fl.mkdir()
+    (fl/"pkg.whl").write_text("x")
+    fake_dir = tmp_path/"fake_sd_uv"
+    fake_dir.mkdir()
+    podman, openshell, podman_log, openshell_log = _make_fake_podman_and_openshell(fake_dir)
+    sandbox_root = tmp_path/"sandbox_sd_uv"
+    sandbox_root.mkdir()
+    state_dir = tmp_path/"state_sd_uv"
+    env = {**os.environ,"OPENSHELL_BIN":str(openshell),"SANDBOX_SYNC_CONTAINER_BIN":str(podman),"SANDBOX_SYNC_STATE_DIR":str(state_dir),"SANDBOX_SYNC_REMOTE_ROOT":str(sandbox_root)}
+    env.pop("UV_WORKING_DIRECTORY",None); env.pop("UV_PROJECT_ENVIRONMENT",None)
+    r=subprocess.run([str(BIN),"stage-deps","opencode-stage2","--path",str(wt),"--extra-index-url","https://example.com/simple","--find-links",str(fl)], capture_output=True, text=True, env=env)
+    assert r.returncode==0, r.stderr
+    pod_args=podman_log.read_text()
+    assert "pyproject.toml:/src/pyproject.toml:ro" in pod_args
+    assert "uv.lock:/src/uv.lock:ro" in pod_args
+    assert "--locked" in pod_args and "--all-extras" in pod_args and "--all-groups" in pod_args and "--no-install-project" in pod_args
+    assert "--extra-index-url" in pod_args and "https://example.com/simple" in pod_args
+    assert "--find-links" in pod_args
+    assert "sandbox upload" not in pod_args
+    os_log=openshell_log.read_text()
+    assert "--extra-index-url" not in os_log
+    assert "--find-links" not in os_log
+    assert "upload" in os_log and "--no-git-ignore" in os_log
+    assert "/sandbox/.cache/sandbox-sync/" in os_log
+    assert "/sandbox/.cache/uv/" in os_log or "tar -xzf" in os_log
+    assert "UV_CACHE_DIR=/sandbox/.cache/uv/" in r.stdout
+
+def test_stage_deps_npm_fake_container_and_openshell(tmp_path: Path) -> None:
+    pr, wt = init_host_repo_and_worktree(tmp_path/"sd_npm", branch="feat/sd_npm")
+    (wt/"package.json").write_text('{"name":"x"}')
+    (wt/"package-lock.json").write_text('{}')
+    fake_dir=tmp_path/"fake_sd_npm"
+    fake_dir.mkdir()
+    podman, openshell, podman_log, openshell_log = _make_fake_podman_and_openshell(fake_dir)
+    sandbox_root=tmp_path/"sandbox_sd_npm"
+    sandbox_root.mkdir()
+    state_dir=tmp_path/"state_sd_npm"
+    env={**os.environ,"OPENSHELL_BIN":str(openshell),"SANDBOX_SYNC_CONTAINER_BIN":str(podman),"SANDBOX_SYNC_STATE_DIR":str(state_dir),"SANDBOX_SYNC_REMOTE_ROOT":str(sandbox_root)}
+    env.pop("UV_WORKING_DIRECTORY",None); env.pop("UV_PROJECT_ENVIRONMENT",None)
+    r=subprocess.run([str(BIN),"stage-deps","opencode-stage2","--path",str(wt),"--ecosystem","npm"], capture_output=True, text=True, env=env)
+    assert r.returncode==0, r.stderr
+    pod_args=podman_log.read_text()
+    assert "npm ci --cache" in pod_args and "--ignore-scripts" in pod_args
+    os_log=openshell_log.read_text()
+    assert "upload" in os_log
+    assert "npm offline" in r.stdout.lower()
+
+def test_stage_deps_project_dir_subdir(tmp_path: Path) -> None:
+    pr, wt = init_host_repo_and_worktree(tmp_path/"sd_sub", branch="feat/sd_sub")
+    sub=wt/".config"/"dotfiles"
+    sub.mkdir(parents=True)
+    (sub/"pyproject.toml").write_text("[project]\nname='x'\n")
+    fake_dir=tmp_path/"fake_sd_sub"
+    fake_dir.mkdir()
+    podman, openshell, podman_log, openshell_log = _make_fake_podman_and_openshell(fake_dir)
+    sandbox_root=tmp_path/"sandbox_sd_sub"
+    sandbox_root.mkdir()
+    state_dir=tmp_path/"state_sd_sub"
+    env={**os.environ,"OPENSHELL_BIN":str(openshell),"SANDBOX_SYNC_CONTAINER_BIN":str(podman),"SANDBOX_SYNC_STATE_DIR":str(state_dir),"SANDBOX_SYNC_REMOTE_ROOT":str(sandbox_root)}
+    env.pop("UV_WORKING_DIRECTORY",None); env.pop("UV_PROJECT_ENVIRONMENT",None)
+    r=subprocess.run([str(BIN),"stage-deps","opencode-stage2","--path",str(wt),"--project-dir",".config/dotfiles"], capture_output=True, text=True, env=env)
+    assert r.returncode==0, r.stderr
+    assert ".config/dotfiles/pyproject.toml:/src/pyproject.toml:ro" in podman_log.read_text()
+
+def test_stage_deps_missing_container_bin_fails_before_openshell(tmp_path: Path) -> None:
+    pr, wt = init_host_repo_and_worktree(tmp_path/"sd_miss", branch="feat/sd_miss")
+    (wt/"pyproject.toml").write_text("[project]\nname='x'\n")
+    fake_dir=tmp_path/"fake_sd_miss"
+    fake_dir.mkdir()
+    _, openshell, _, openshell_log = _make_fake_podman_and_openshell(fake_dir)
+    sandbox_root=tmp_path/"sandbox_sd_miss"
+    sandbox_root.mkdir()
+    state_dir=tmp_path/"state_sd_miss"
+    env={**os.environ,"OPENSHELL_BIN":str(openshell),"SANDBOX_SYNC_CONTAINER_BIN":"/nonexistent/podman","SANDBOX_SYNC_STATE_DIR":str(state_dir),"SANDBOX_SYNC_REMOTE_ROOT":str(sandbox_root)}
+    env.pop("UV_WORKING_DIRECTORY",None); env.pop("UV_PROJECT_ENVIRONMENT",None)
+    r=subprocess.run([str(BIN),"stage-deps","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env)
+    assert r.returncode==1
+    assert openshell_log.read_text().strip()=="" or "BEGIN" not in openshell_log.read_text()
