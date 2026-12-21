@@ -104,7 +104,10 @@ sandbox-sync pull --sign opencode-dev               # host-side SSH signing
 sandbox-sync push --update opencode-dev             # sync signed HEAD back
 sandbox-sync status opencode-dev [--json]
 sandbox-sync list opencode-dev [--json]
-sandbox-sync rm opencode-dev --dest <slot> [--force]
+sandbox-sync rm opencode-dev --dest <slot> [--force] [--recursive]
+sandbox-sync stage-deps opencode-dev [--project-dir DIR] [--ecosystem auto|uv|npm] [--python 3.12] [--extra-index-url URL] [--find-links DIR]
+# stage-deps primes /sandbox/.cache/{uv,npm}/<slot> via container; use UV_CACHE_DIR=/sandbox/.cache/uv/<slot> or npm_config_cache=/sandbox/.cache/npm/<slot> offline
+# rm --recursive removes nested slots (e.g. workspace/bootstrap/service) under a parent slot
 ```
 
 Inside `/sandbox`: plain offline `git` only (no `sandbox-git`, no forge creds); `origin/<base>` is a local baseline ref for `git diff origin/<base>...HEAD`. Outside: `sandbox-git start-worktree` and `sandbox-git publish`.

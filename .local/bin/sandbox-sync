@@ -357,7 +357,7 @@ def cmd_stage_deps(args, state_dir: Path):
                 remote_tar = f"/sandbox/.cache/sandbox-sync/{safe_slug}-{eco}.tar.gz"
                 client.upload_file(args.sandbox, tar_path, remote_tar)
                 # extract in sandbox
-                script = f'mkdir -p /sandbox/.cache/uv/{slot} && rm -rf /sandbox/.cache/uv/{slot}/* 2>/dev/null || true && mkdir -p /sandbox/.cache/uv/{slot} && tar -xzf /sandbox/.cache/sandbox-sync/{safe_slug}-{eco}.tar.gz -C /tmp && rm -rf /sandbox/.cache/uv/{slot} && mkdir -p /sandbox/.cache/uv && mv /tmp/{eco}-cache /sandbox/.cache/uv/{slot} && chmod -R u+rwX,go+rX /sandbox/.cache/uv/{slot} 2>/dev/null || true; rm -f /sandbox/.cache/sandbox-sync/{safe_slug}-{eco}.tar.gz'
+                script = f'mkdir -p /sandbox/.cache/uv/{slot} && rm -rf /sandbox/.cache/uv/{slot}/* 2>/dev/null || true && mkdir -p /sandbox/.cache/uv/{slot} && tar -xzf /sandbox/.cache/sandbox-sync/{safe_slug}-{eco}.tar.gz -C /tmp && rm -rf /sandbox/.cache/uv/{slot} && mkdir -p /sandbox/.cache/uv && mv /tmp/{eco}-cache /sandbox/.cache/uv/{slot} && chmod -R a+rX /sandbox/.cache/uv/{slot} 2>/dev/null || true; rm -f /sandbox/.cache/sandbox-sync/{safe_slug}-{eco}.tar.gz'
                 rr = client.exec(args.sandbox, ["sh","-c",script])
                 if rr.returncode != 0:
                     print(rr.stderr, file=sys.stderr); return 1
@@ -381,7 +381,7 @@ def cmd_stage_deps(args, state_dir: Path):
                     tf.add(out_dir / f"{eco}-cache", arcname=f"{eco}-cache")
                 remote_tar = f"/sandbox/.cache/sandbox-sync/{safe_slug}-{eco}.tar.gz"
                 client.upload_file(args.sandbox, tar_path, remote_tar)
-                script = f'mkdir -p /sandbox/.cache/npm/{slot} && rm -rf /sandbox/.cache/npm/{slot}/* 2>/dev/null || true && mkdir -p /sandbox/.cache/npm/{slot} && tar -xzf /sandbox/.cache/sandbox-sync/{safe_slug}-{eco}.tar.gz -C /tmp && rm -rf /sandbox/.cache/npm/{slot} && mkdir -p /sandbox/.cache/npm && mv /tmp/{eco}-cache /sandbox/.cache/npm/{slot} && chmod -R u+rwX,go+rX /sandbox/.cache/npm/{slot} 2>/dev/null || true; rm -f /sandbox/.cache/sandbox-sync/{safe_slug}-{eco}.tar.gz'
+                script = f'mkdir -p /sandbox/.cache/npm/{slot} && rm -rf /sandbox/.cache/npm/{slot}/* 2>/dev/null || true && mkdir -p /sandbox/.cache/npm/{slot} && tar -xzf /sandbox/.cache/sandbox-sync/{safe_slug}-{eco}.tar.gz -C /tmp && rm -rf /sandbox/.cache/npm/{slot} && mkdir -p /sandbox/.cache/npm && mv /tmp/{eco}-cache /sandbox/.cache/npm/{slot} && chmod -R a+rX /sandbox/.cache/npm/{slot} 2>/dev/null || true; rm -f /sandbox/.cache/sandbox-sync/{safe_slug}-{eco}.tar.gz'
                 rr = client.exec(args.sandbox, ["sh","-c",script])
                 if rr.returncode != 0:
                     print(rr.stderr, file=sys.stderr); return 1
