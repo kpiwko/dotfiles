@@ -113,7 +113,7 @@ Host-side SSH signing: sandbox sets `commit.gpgsign = false`; `pull --sign` sign
 
 7-stage outbound verification on every `pull`: regular-file/size cap, single-ref bundle check (`refs/heads/<branch>`), `git bundle verify`, `git fetch` with `fsckObjects` + `core.hooksPath=/dev/null`, ancestry check (`--ff-only`), symlink/`.gitmodules` audit, merge into non-protected branch only.
 
-PVC sizing: `workspaceDefaultStorageSize: 2Gi` on `local-path` (no volume expansion); grow by raising value and redeploying for future sandboxes.
+PVC sizing: `workspaceDefaultStorageSize: 8Gi` on `local-path` (no volume expansion; applies to newly created sandboxes and does not expand existing PVCs); grow by raising value and redeploying for future sandboxes.
 
 ## Integrations (Models, MCP, Jira, Telemetry)
 

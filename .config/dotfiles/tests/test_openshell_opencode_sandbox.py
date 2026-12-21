@@ -389,7 +389,7 @@ def test_readme_documents_lifecycle_telemetry_and_limitations() -> None:
         assert tok in managing, f"missing {tok}"
     assert "symlink" in managing.lower()
     working = _section(readme, "Working with Repositories (`sandbox-sync`)")
-    for tok in ["sandbox-sync push","sandbox-sync pull","sandbox-sync status","sandbox-sync list","sandbox-sync rm","/sandbox/work/","~/.local/state/opencode/openshell","--ff-only","fsckObjects","sandbox-git start-worktree","sandbox-git publish","2Gi","workspaceDefaultStorageSize","local-path","pull --sign","commit.gpgsign","last_pulled_sandbox_oid","symlink",".gitmodules","git bundle"]:
+    for tok in ["sandbox-sync push","sandbox-sync pull","sandbox-sync status","sandbox-sync list","sandbox-sync rm","/sandbox/work/","~/.local/state/opencode/openshell","--ff-only","fsckObjects","sandbox-git start-worktree","sandbox-git publish","8Gi","workspaceDefaultStorageSize","local-path","pull --sign","commit.gpgsign","last_pulled_sandbox_oid","symlink",".gitmodules","git bundle"]:
         assert tok in working, f"missing {tok}"
     for tok in ["zos --work","zos --repo"]:
         assert tok in readme, f"missing {tok}"

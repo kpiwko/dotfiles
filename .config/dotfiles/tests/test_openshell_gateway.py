@@ -239,7 +239,7 @@ def test_openshell_gateway_config_uses_toml_v2_kubernetes_driver(rendered: Path)
     assert re.search(r"(?m)^    service_account_name = \"openshell-sandbox\"$", toml)
     assert re.search(r"(?m)^    allow_driver_config = false$", toml)
     assert re.search(r"(?m)^    workspace_storage_class = \"local-path\"$", toml)
-    assert re.search(r"(?m)^    workspace_default_storage_size = \"2Gi\"$", toml)
+    assert re.search(r"(?m)^    workspace_default_storage_size = \"8Gi\"$", toml)
     assert re.search(r"(?m)^    gateway_id = \"openshell\"$", toml)
     assert re.search(
         r'(?m)^    grpc_endpoint = "https://openshell\.openshell\.svc\.cluster\.local:8080"$',
