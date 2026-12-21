@@ -63,7 +63,7 @@ the active/default gateway.
   isolation; the gateway's TLS/mTLS remains the security boundary. Caddy
   activation on the Mac is explicit and opt-in (see below).
 - **Bounded footprint.** Gateway `100m/256Mi` requests, `1 CPU/512Mi` limits;
-  `2Gi` data PVC and `2Gi` per-sandbox workspace PVC on `local-path`.
+  `2Gi` data PVC and `8Gi` per-sandbox workspace PVC on `local-path` (applies to newly created sandboxes; `local-path` does not expand existing PVCs).
 - **Minimal chart RBAC.** The chart's own `ClusterRole` is limited to
   `runtimeclasses`/`priorityclasses` get, `tokenreviews` create,
   `nodes` get/list/watch, and `namespaces` get, with a namespaced sandbox `Role`

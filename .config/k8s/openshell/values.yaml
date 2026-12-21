@@ -120,7 +120,7 @@ server:
   # expansion, so these sizes are final.
   dataStorageSize: 2Gi
   dataStorageClass: local-path
-  workspaceDefaultStorageSize: 2Gi
+  workspaceDefaultStorageSize: 8Gi
   workspaceStorageClass: local-path
   # Kubernetes user namespaces are not enabled until a real sandbox start
   # proves kernel and image support for them. This switch does not control
