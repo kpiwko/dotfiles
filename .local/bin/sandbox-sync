@@ -482,14 +482,36 @@ def cmd_push(args, state_dir: Path):
         need_kb = max(int(3*bbytes/1024 + 64*1024), min_free_mb*1024)
         if free_kb < need_kb:
             print(f"error: insufficient PVC free space: need {need_kb}KB, have {free_kb}KB", file=sys.stderr); return 1
+        # linked-worktree collision hint
+        if not args.dest and info.worktree_root != info.primary_repo_root:
+            _store = StateStore(state_dir)
+            _d = _store.load(sandbox_name)
+            _entry = _d.get("repos", {}).get(slot)
+            if _entry and _entry.get("host_worktree") != str(info.worktree_root.resolve()) and not args.update:
+                wt_name = info.worktree_root.name
+                if "/" in slot:
+                    suggested = slot.rsplit("/", 1)[0] + "/" + wt_name
+                else:
+                    suggested = wt_name
+                print(f"error: slot '{slot}' already tracked for { _entry.get('host_worktree')} — use --dest {suggested} for this worktree", file=sys.stderr)
+                return 1
         # probe remote dir strictly via sandbox exec (zero host filesystem shortcuts)
         dest_path = remote_root / "work" / slot
         probe = remote_repo_probe(client, sandbox_name, str(dest_path))
         exists = probe["exists"]
+        if exists and not probe.get("is_git") and not args.update:
+            # push-order resilience: allow parent init if child tracked
+            has_child = any(s.startswith(f"{slot}/") for s in StateStore(state_dir).load(sandbox_name).get("repos", {}))
+            if not has_child:
+                print(f"error: remote path {dest_path} exists and is not a git repository", file=sys.stderr)
+                return 1
+            # treat as fresh init in place (don't delete children)
+            exists = False
         if exists and not args.update:
             print(f"error: slot '{slot}' already exists — use --update to refresh or --dest NAME for a new slot", file=sys.stderr)
             return 1
         mode = "fresh" if not exists else ("force-reset" if args.force_reset else "update")
+        # for in-place parent init, adjust unpack to not clear children (use fresh-like init without rm -rf)
         if exists and args.update:
             if probe["dir_symlink"] or probe["git_symlink"]:
                 print("error: remote .git is symlink", file=sys.stderr)
@@ -616,6 +638,7 @@ def build_parser():
         sp.add_argument("--all", action="store_true")
         sp.add_argument("--keep-remote", action="store_true")
         sp.add_argument("--force", action="store_true")
+        sp.add_argument("--recursive", action="store_true")
         sp.add_argument("--update", action="store_true")
         sp.add_argument("--force-reset", action="store_true")
         sp.add_argument("--sign", action="store_true")
@@ -1137,7 +1160,42 @@ def cmd_rm(args, state_dir: Path):
     if not (getattr(args,"keep_remote",False) and getattr(args,"force",False)):
         client.ensure_ready(sandbox_name, auto_start=not getattr(args,"no_start",False))
     entry = data.get("repos",{}).get(slot)
-    if entry and not getattr(args,"force",False):
+    # nested guard
+    all_slots = list(data.get("repos", {}).keys())
+    child_slots = [s for s in all_slots if s.startswith(f"{slot}/")]
+    recursive = getattr(args, "recursive", False)
+    if child_slots and not recursive:
+        print(f"error: slot '{slot}' has nested child slots: {', '.join(sorted(child_slots))} — remove children first or pass --recursive", file=sys.stderr)
+        return 1
+    slots_to_check = [slot] + child_slots if child_slots else [slot]
+    # safety audit across parent+children unless --force
+    if not getattr(args,"force",False) and child_slots and recursive:
+        for s in slots_to_check:
+            e = data.get("repos", {}).get(s)
+            if not e:
+                continue
+            p = remote_root / "work" / s
+            probe2 = remote_repo_probe(client, sandbox_name, str(p))
+            if probe2.get("exists"):
+                if not probe2.get("is_git") or not probe2.get("head"):
+                    print(f"error: unreadable remote repo for {s}, use --force", file=sys.stderr); return 1
+                if probe2.get("dirty",0)>0:
+                    print(f"error: dirty sandbox for {s}, use --force", file=sys.stderr); return 1
+                sb_head = probe2.get("head","")
+                if sb_head:
+                    pulled = {e.get("last_pulled_sandbox_oid"), e.get("last_pulled_oid"), e.get("last_pushed_oid")}
+                    host_wt = e.get("host_worktree")
+                    is_pulled = sb_head in pulled
+                    if not is_pulled and host_wt and Path(host_wt).exists():
+                        known = subprocess.run(["git","-C",host_wt,"cat-file","-e",sb_head], capture_output=True)
+                        if known.returncode!=0:
+                            print(f"error: unpulled sandbox commits for {s}, use --force", file=sys.stderr); return 1
+                        is_anc = subprocess.run(["git","-C",host_wt,"merge-base","--is-ancestor",sb_head,"HEAD"], capture_output=True)
+                        if is_anc.returncode!=0:
+                            print(f"error: unpulled sandbox commits for {s}, use --force", file=sys.stderr); return 1
+                    elif not is_pulled and sb_head:
+                        print(f"error: unpulled sandbox commits for {s}, use --force", file=sys.stderr); return 1
+    if entry and not getattr(args,"force",False) and not (child_slots and recursive):
         probe = remote_repo_probe(client, sandbox_name, str(dest_path))
         if probe.get("exists"):
             if not probe.get("is_git") or not probe.get("head"):
@@ -1159,10 +1217,15 @@ def cmd_rm(args, state_dir: Path):
                 elif not is_pulled and sb_head:
                     print("error: unpulled sandbox commits, use --force", file=sys.stderr); return 1
     if not getattr(args,"keep_remote",False):
-        remote_remove_slot(client, sandbox_name, remote_root, slot)
-    if slot in data.get("repos",{}):
-        del data["repos"][slot]
-        store.save(sandbox_name, data)
+        for s in (slots_to_check if (child_slots and recursive) else [slot]):
+            remote_remove_slot(client, sandbox_name, remote_root, s)
+            # cache pruning
+            for cache in ("uv","wheelhouse","npm"):
+                client.exec(sandbox_name, ["sh","-c",'rm -rf -- "$1"',"_", str(remote_root / ".cache" / cache / s)], check=False)
+    for s in (slots_to_check if (child_slots and recursive) else [slot]):
+        if s in data.get("repos",{}):
+            del data["repos"][s]
+    store.save(sandbox_name, data)
     return 0
 
 

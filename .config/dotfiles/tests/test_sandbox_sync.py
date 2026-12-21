@@ -996,3 +996,113 @@ def test_separate_git_dir_submodule_primary_stays_worktree(tmp_path: Path) -> No
     assert info.worktree_root.resolve() == primary.resolve()
     slot = mod.compute_default_slot(info.primary_repo_root)
     assert ".git" not in slot and "modules" not in slot
+
+# --- Slice 2 Task 2 additions ---
+def _push_env(fake, state_dir, sandbox_root):
+    return {**os.environ,"OPENSHELL_BIN":str(fake),"SANDBOX_SYNC_STATE_DIR":str(state_dir),"SANDBOX_SYNC_REMOTE_ROOT":str(sandbox_root)}
+
+def test_rm_nested_guard_without_recursive(tmp_path: Path) -> None:
+    pr, wt = init_host_repo_and_worktree(tmp_path/"rmn1", branch="feat/rmn1")
+    pr2, wt2 = init_host_repo_and_worktree(tmp_path/"rmn2", branch="feat/rmn2")
+    sandbox_root=tmp_path/"sandbox_rmn"; sandbox_root.mkdir()
+    fake=make_fake_openshell(tmp_path/"fake_rmn",phase="Ready")
+    state_dir=tmp_path/"state_rmn"
+    env=_push_env(fake,state_dir,sandbox_root); env.pop("UV_WORKING_DIRECTORY",None); env.pop("UV_PROJECT_ENVIRONMENT",None)
+    assert subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt),"--dest","workspace/bootstrap"], capture_output=True,text=True,env=env).returncode==0
+    assert subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt2),"--dest","workspace/bootstrap/service"], capture_output=True,text=True,env=env).returncode==0
+    r=subprocess.run([str(BIN),"rm","opencode-stage2","--dest","workspace/bootstrap"], capture_output=True,text=True,env=env)
+    assert r.returncode!=0 and "workspace/bootstrap/service" in r.stderr
+    assert (sandbox_root/"work"/"workspace"/"bootstrap").exists()
+    j=json.loads((state_dir/"sandboxes"/"opencode-stage2.json").read_text())
+    assert "workspace/bootstrap" in j["repos"] and "workspace/bootstrap/service" in j["repos"]
+
+def test_rm_recursive_with_dirty_child_refuses_and_force_succeeds(tmp_path: Path) -> None:
+    pr, wt = init_host_repo_and_worktree(tmp_path/"rmr1", branch="feat/rmr1")
+    pr2, wt2 = init_host_repo_and_worktree(tmp_path/"rmr2", branch="feat/rmr2")
+    sandbox_root=tmp_path/"sandbox_rmr"; sandbox_root.mkdir()
+    fake=make_fake_openshell(tmp_path/"fake_rmr",phase="Ready")
+    state_dir=tmp_path/"state_rmr"
+    env=_push_env(fake,state_dir,sandbox_root); env.pop("UV_WORKING_DIRECTORY",None); env.pop("UV_PROJECT_ENVIRONMENT",None)
+    assert subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt),"--dest","workspace/bootstrap"], capture_output=True,text=True,env=env).returncode==0
+    assert subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt2),"--dest","workspace/bootstrap/service"], capture_output=True,text=True,env=env).returncode==0
+    repo_child=list((sandbox_root/"work"/"workspace"/"bootstrap"/"service").rglob(".git"))[0].parent if (sandbox_root/"work"/"workspace"/"bootstrap"/"service"/".git").exists() else list((sandbox_root/"work").rglob(".git"))[1].parent
+    # make dirty
+    (repo_child/"dirty.txt").write_text("x")
+    r=subprocess.run([str(BIN),"rm","opencode-stage2","--dest","workspace/bootstrap","--recursive"], capture_output=True,text=True,env=env)
+    assert r.returncode!=0
+    # force should succeed and prune cache
+    for cache in ("uv","wheelhouse","npm"):
+        (sandbox_root/".cache"/cache/"workspace/bootstrap").mkdir(parents=True,exist_ok=True)
+        (sandbox_root/".cache"/cache/"workspace/bootstrap/service").mkdir(parents=True,exist_ok=True)
+    r2=subprocess.run([str(BIN),"rm","opencode-stage2","--dest","workspace/bootstrap","--recursive","--force"], capture_output=True,text=True,env=env)
+    assert r2.returncode==0, r2.stderr
+    assert not (sandbox_root/"work"/"workspace"/"bootstrap").exists()
+    j=json.loads((state_dir/"sandboxes"/"opencode-stage2.json").read_text())
+    assert "workspace/bootstrap" not in j["repos"] and "workspace/bootstrap/service" not in j["repos"]
+    for cache in ("uv","wheelhouse","npm"):
+        assert not (sandbox_root/".cache"/cache/"workspace/bootstrap").exists()
+        assert not (sandbox_root/".cache"/cache/"workspace/bootstrap/service").exists()
+
+def test_rm_single_prunes_cache(tmp_path: Path) -> None:
+    pr, wt = init_host_repo_and_worktree(tmp_path/"rms1", branch="feat/rms1")
+    sandbox_root=tmp_path/"sandbox_rms"; sandbox_root.mkdir()
+    fake=make_fake_openshell(tmp_path/"fake_rms",phase="Ready")
+    state_dir=tmp_path/"state_rms"
+    env=_push_env(fake,state_dir,sandbox_root); env.pop("UV_WORKING_DIRECTORY",None); env.pop("UV_PROJECT_ENVIRONMENT",None)
+    assert subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt),"--dest","service-feat"], capture_output=True,text=True,env=env).returncode==0
+    for cache in ("uv","wheelhouse","npm"):
+        (sandbox_root/".cache"/cache/"service-feat").mkdir(parents=True,exist_ok=True)
+    r=subprocess.run([str(BIN),"rm","opencode-stage2","--dest","service-feat"], capture_output=True,text=True,env=env)
+    assert r.returncode==0, r.stderr
+    for cache in ("uv","wheelhouse","npm"):
+        assert not (sandbox_root/".cache"/cache/"service-feat").exists()
+
+def test_push_order_resilience(tmp_path: Path) -> None:
+    pr, wt = init_host_repo_and_worktree(tmp_path/"por1", branch="feat/por1")
+    pr_parent, wt_parent = init_host_repo_and_worktree(tmp_path/"por_parent", branch="feat/porp")
+    sandbox_root=tmp_path/"sandbox_por"; sandbox_root.mkdir()
+    fake=make_fake_openshell(tmp_path/"fake_por",phase="Ready")
+    state_dir=tmp_path/"state_por"
+    env=_push_env(fake,state_dir,sandbox_root); env.pop("UV_WORKING_DIRECTORY",None); env.pop("UV_PROJECT_ENVIRONMENT",None)
+    # push child first
+    assert subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt),"--dest","workspace/bootstrap/service"], capture_output=True,text=True,env=env).returncode==0
+    # create non-git parent dir manually
+    (sandbox_root/"work"/"workspace"/"bootstrap"/"keep.txt").write_text("keep")
+    # child still tracked, parent push should init in place without deleting child
+    assert subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt_parent),"--dest","workspace/bootstrap"], capture_output=True,text=True,env=env).returncode==0
+    assert (sandbox_root/"work"/"workspace"/"bootstrap"/"service"/".git").exists()
+    assert (sandbox_root/"work"/"workspace"/"bootstrap"/".git").is_dir()
+    # IS_GIT=0 with NO tracked child should still fail
+    (sandbox_root/"work"/"orphan").mkdir(parents=True)
+    (sandbox_root/"work"/"orphan"/"file.txt").write_text("x")
+    pr3, wt3 = init_host_repo_and_worktree(tmp_path/"por3", branch="feat/por3")
+    r=subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt3),"--dest","orphan"], capture_output=True,text=True,env=env)
+    assert r.returncode!=0
+
+def test_linked_worktree_collision_hint(tmp_path: Path) -> None:
+    fake_home=tmp_path/"fake_home2"
+    primary=fake_home/"devel"/"workspace"/"service"
+    wt1=fake_home/"devel"/".worktrees"/"workspace"/"service"/"service-feat"
+    wt2=fake_home/"devel"/".worktrees"/"workspace"/"service"/"service-feat2"
+    for p in [primary.parent, wt1.parent, wt2.parent]:
+        p.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git","init","-b","main",str(primary)], check=True,capture_output=True)
+    subprocess.run(["git","-C",str(primary),"config","user.email","t@t.test"], check=True)
+    subprocess.run(["git","-C",str(primary),"config","user.name","T"], check=True)
+    (primary/"README.md").write_text("hi\n")
+    subprocess.run(["git","-C",str(primary),"add","."], check=True); subprocess.run(["git","-C",str(primary),"commit","-m","init"], check=True)
+    origin=tmp_path/"origin_c"; subprocess.run(["git","init","--bare",str(origin)], check=True,capture_output=True)
+    subprocess.run(["git","-C",str(primary),"remote","add","origin",str(origin)], check=True)
+    subprocess.run(["git","-C",str(primary),"push","-u","origin","main"], check=True)
+    subprocess.run(["git","-C",str(primary),"worktree","add","-b","feat1",str(wt1),"main"], check=True)
+    (wt1/"f.txt").write_text("a"); subprocess.run(["git","-C",str(wt1),"add","."], check=True); subprocess.run(["git","-C",str(wt1),"commit","-m","a"], check=True)
+    subprocess.run(["git","-C",str(primary),"worktree","add","-b","feat2",str(wt2),"main"], check=True)
+    (wt2/"f.txt").write_text("b"); subprocess.run(["git","-C",str(wt2),"add","."], check=True); subprocess.run(["git","-C",str(wt2),"commit","-m","b"], check=True)
+    sandbox_root=tmp_path/"sandbox_coll"; sandbox_root.mkdir()
+    fake=make_fake_openshell(tmp_path/"fake_coll",phase="Ready")
+    state_dir=tmp_path/"state_coll"
+    env={**os.environ,"OPENSHELL_BIN":str(fake),"SANDBOX_SYNC_STATE_DIR":str(state_dir),"SANDBOX_SYNC_REMOTE_ROOT":str(sandbox_root),"HOME":str(fake_home)}
+    env.pop("UV_WORKING_DIRECTORY",None); env.pop("UV_PROJECT_ENVIRONMENT",None)
+    assert subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt1)], capture_output=True,text=True,env=env).returncode==0
+    r=subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt2)], capture_output=True,text=True,env=env)
+    assert r.returncode!=0 and "--dest" in r.stderr and "service-feat2" in r.stderr
