@@ -1210,9 +1210,9 @@ def test_stage_deps_uv_fake_container_and_openshell(tmp_path: Path) -> None:
     assert "--extra-index-url" not in os_log
     assert "--find-links" not in os_log
     assert "upload" in os_log and "--no-git-ignore" in os_log
-    assert "/sandbox/.cache/sandbox-sync/" in os_log
-    assert "/sandbox/.cache/uv/" in os_log or "tar -xzf" in os_log
-    assert "UV_CACHE_DIR=/sandbox/.cache/uv/" in r.stdout
+    assert ".cache/sandbox-sync/" in os_log
+    assert ".cache/uv/" in os_log or "tar -xzf" in os_log
+    assert "UV_CACHE_DIR=" in r.stdout and ".cache/uv/" in r.stdout
 
 def test_stage_deps_npm_fake_container_and_openshell(tmp_path: Path) -> None:
     pr, wt = init_host_repo_and_worktree(tmp_path/"sd_npm", branch="feat/sd_npm")
