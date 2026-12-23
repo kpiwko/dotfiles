@@ -533,3 +533,151 @@ def test_sandbox_create_has_no_hardcoded_upstream_secrets():
     for s in ["CONTEXT7_API_KEY","ATLASSIAN_MCP_BASIC_AUTH","JIRA_API_TOKEN"]:
         assert s not in txt
 
+
+# --- forge opt-in contract (Task Slice 3) ---
+
+def _forge_fake(tmp_path, *, get_exit=1, gh_path="/usr/local/bin/gh", glab_path="/usr/local/bin/glab"):
+    record = tmp_path / "openshell-argv.log"
+    fake = tmp_path / "openshell"
+    fake.write_text(
+        "#!/usr/bin/env bash\nset -uo pipefail\n"
+        "{\n printf 'BEGIN\\n'; for arg in \"$@\"; do printf 'ARG %s\\n' \"$arg\"; done; printf 'END\\n'\n"
+        f"}} >> '{record}'\n"
+        "while [[ $# -ge 2 && ( \"$1\" == --gateway-endpoint || \"$1\" == -g ) ]]; do shift 2; done\n"
+        "case \"${1:-} ${2:-}\" in\n"
+        " 'sandbox get') exit " + str(get_exit) + " ;;\n"
+        " 'sandbox create') exit 0 ;;\n"
+        " 'sandbox exec')\n"
+        "  raw=\"$*\"\n"
+        f"  if echo \"$raw\" | grep -q \"command -v gh\"; then printf '%s\\n' '{gh_path}'; exit 0; fi\n"
+        f"  if echo \"$raw\" | grep -q \"command -v glab\"; then printf '%s\\n' '{glab_path}'; exit 0; fi\n"
+        "  if echo \"$raw\" | grep -q \"command -v jira\"; then printf '%s\\n' '/usr/local/bin/jira'; exit 0; fi\n"
+        "  printf '%s\\n' '/usr/local/bin/opencode'\n"
+        "  exit 0 ;;\n"
+        "esac\nexit 0\n"
+    )
+    fake.chmod(0o755)
+    record.touch()
+    return fake
+
+
+def test_forge_default_emits_no_forge_flags_and_no_gh_glab_probe(tmp_path, clean_env):
+    fake = _forge_fake(tmp_path)
+    env, _, _ = _isolated_env(clean_env, tmp_path, fake=fake)
+    r = run_script(SANDBOX_CREATE, env=env)
+    assert r.returncode == 0, r.stderr
+    calls = _calls(tmp_path / "openshell-argv.log")
+    create = _call_starting(calls, "sandbox", "create")
+    assert "--provider github-ro" not in " ".join(create)
+    assert "--provider gitlab-ro" not in " ".join(create)
+    assert "GITLAB_HOST=" not in " ".join(create)
+    raw = (tmp_path / "openshell-argv.log").read_text()
+    assert "command -v gh" not in raw
+    assert "command -v glab" not in raw
+
+
+def test_forge_github_opt_in(tmp_path, clean_env):
+    for args, expect_provider in [
+        (["--github-provider"], "github-ro"),
+        (["--github-provider", "custom-gh"], "custom-gh"),
+    ]:
+        (tmp_path / "openshell-argv.log").write_text("")
+        fake = _forge_fake(tmp_path)
+        env, _, _ = _isolated_env(clean_env, tmp_path, fake=fake)
+        r = run_script(SANDBOX_CREATE, *args, env=env)
+        assert r.returncode == 0, f"{args} {r.stderr}"
+        calls = _calls(tmp_path / "openshell-argv.log")
+        create = _call_starting(calls, "sandbox", "create")
+        assert "--provider" in create
+        idx = create.index("--provider")
+        # find the relevant --provider matching expect
+        providers = [create[i+1] for i in range(len(create)-1) if create[i]=="--provider"]
+        assert expect_provider in providers, f"{args} providers={providers}"
+        assert "command -v gh" in (tmp_path / "openshell-argv.log").read_text()
+
+
+def test_forge_gitlab_opt_in_multi_and_dedup_and_host(tmp_path, clean_env):
+    fake = _forge_fake(tmp_path)
+    env, _, _ = _isolated_env(clean_env, tmp_path, fake=fake)
+    r = run_script(SANDBOX_CREATE, "--gitlab-provider", env=env)
+    assert r.returncode == 0, r.stderr
+    create = _call_starting(_calls(tmp_path / "openshell-argv.log"), "sandbox", "create")
+    provs = [create[i+1] for i in range(len(create)-1) if create[i]=="--provider"]
+    assert "gitlab-ro" in provs
+
+    # multi + dedup
+    (tmp_path / "openshell-argv.log").write_text("")
+    fake2 = _forge_fake(tmp_path)
+    env2, _, _ = _isolated_env(clean_env, tmp_path, fake=fake2)
+    r2 = run_script(SANDBOX_CREATE, "--gitlab-provider", "gl-a", "--gitlab-provider", "gl-b", "--gitlab-provider", "gl-a", env=env2)
+    assert r2.returncode == 0, r2.stderr
+    create2 = _call_starting(_calls(tmp_path / "openshell-argv.log"), "sandbox", "create")
+    provs2 = [create2[i+1] for i in range(len(create2)-1) if create2[i]=="--provider"]
+    # only gitlab providers (plus jira-cloud): filter to gl-a/gl-b
+    assert provs2.count("gl-a") == 1
+    assert provs2.count("gl-b") == 1
+    assert provs2.index("gl-a") < provs2.index("gl-b")
+    # command -v glab only once
+    assert (tmp_path / "openshell-argv.log").read_text().count("command -v glab") == 1
+
+    # host
+    (tmp_path / "openshell-argv.log").write_text("")
+    fake3 = _forge_fake(tmp_path)
+    env3, _, _ = _isolated_env(clean_env, tmp_path, fake=fake3)
+    r3 = run_script(SANDBOX_CREATE, "--gitlab-provider", "gl-alt", "--gitlab-host", "gitlab.example.com", env=env3)
+    assert r3.returncode == 0, r3.stderr
+    create3 = _call_starting(_calls(tmp_path / "openshell-argv.log"), "sandbox", "create")
+    assert "gl-alt" in [create3[i+1] for i in range(len(create3)-1) if create3[i]=="--provider"]
+    assert "GITLAB_HOST=gitlab.example.com" in " ".join(create3)
+
+
+def test_forge_validation_exit2(tmp_path, clean_env):
+    env, _, _ = _isolated_env(clean_env, tmp_path)
+    cases = [
+        (["--gitlab-host", "gitlab.example.com"],),
+        (["--gitlab-host", "https://gitlab.example.com"],),
+        (["--gitlab-host", "gitlab.example.com/api"],),
+        (["--gitlab-host", "localhost"],),
+        (["--gitlab-host", "-bad.example.com"],),
+        (["--github-provider", "Bad_Name"],),
+        (["--github-provider", "-bad"],),
+        (["--github-provider", "foo/bar"],),
+        (["--gitlab-provider", "Bad_Name"],),
+    ]
+    # need gitlab-provider for host cases that should fail validation before openshell
+    for args in cases:
+        (tmp_path / "openshell-argv.log").write_text("")
+        r = run_script(SANDBOX_CREATE, *args[0], env=env)
+        assert r.returncode == 2, f"{args[0]} got {r.returncode} {r.stderr}"
+        assert _calls(tmp_path / "openshell-argv.log") == []
+
+    # config-only with gitlab-host fails, with github-provider skips
+    (tmp_path / "openshell-argv.log").write_text("")
+    r = run_script(SANDBOX_CREATE, "--config-only", "--gitlab-host", "gitlab.example.com", "--gitlab-provider", "gitlab-ro", env=env)
+    assert r.returncode == 2
+    (tmp_path / "openshell-argv.log").write_text("")
+    lone = tmp_path / "lone-forge"
+    lone.mkdir(exist_ok=True)
+    for n in ("sandbox-policy.yaml", "opencode.json"):
+        (lone / n).write_text((OPENCODE / n).read_text())
+    env2, _, _ = _isolated_env(clean_env, tmp_path)
+    env2["OPENSHELL_OPENCODE_DIR"] = str(lone)
+    fake = _forge_fake(tmp_path)
+    env2["OPENSHELL_BIN"] = str(fake)
+    r2 = run_script(SANDBOX_CREATE, "--stage-dir", str(lone), "--config-only", "--github-provider", env=env2)
+    assert r2.returncode == 0, r2.stderr
+    calls = _calls(tmp_path / "openshell-argv.log")
+    create = _call_starting(calls, "sandbox", "create")
+    assert "github-ro" not in " ".join(create)
+    assert "gitlab-ro" not in " ".join(create)
+
+
+def test_forge_missing_binary_fails_closed(tmp_path, clean_env):
+    for bin_name, flag in [("gh", "--github-provider"), ("glab", "--gitlab-provider")]:
+        (tmp_path / "openshell-argv.log").write_text("")
+        fake = _forge_fake(tmp_path, **{("gh_path" if bin_name=="gh" else "glab_path"): ""})
+        env, _, _ = _isolated_env(clean_env, tmp_path, fake=fake)
+        r = run_script(SANDBOX_CREATE, flag, env=env)
+        assert r.returncode == 1, f"{bin_name} {r.stderr}"
+        assert bin_name in r.stderr.lower()
+
