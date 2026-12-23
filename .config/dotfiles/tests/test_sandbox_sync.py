@@ -1265,3 +1265,71 @@ def test_stage_deps_missing_container_bin_fails_before_openshell(tmp_path: Path)
     r=subprocess.run([str(BIN),"stage-deps","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env)
     assert r.returncode==1
     assert openshell_log.read_text().strip()=="" or "BEGIN" not in openshell_log.read_text()
+
+def test_stage_deps_extract_failure_fails_closed(tmp_path: Path) -> None:
+    pr, wt = init_host_repo_and_worktree(tmp_path/"sd_ext", branch="feat/sd_ext")
+    (wt/"pyproject.toml").write_text("[project]\nname='x'\n")
+    fake_dir=tmp_path/"fake_sd_ext"
+    fake_dir.mkdir()
+    podman, openshell, podman_log, openshell_log = _make_fake_podman_and_openshell(fake_dir)
+    # make exec extraction fail
+    orig=openshell.read_text()
+    openshell.write_text(orig.replace('exec "$@"', 'case "$*" in *tar\\ -xzf*) echo fail>&2; exit 2;; esac\n  exec "$@"'))
+    openshell.chmod(0o755)
+    sandbox_root=tmp_path/"sandbox_sd_ext"; sandbox_root.mkdir()
+    state_dir=tmp_path/"state_sd_ext"
+    env={**os.environ,"OPENSHELL_BIN":str(openshell),"SANDBOX_SYNC_CONTAINER_BIN":str(podman),"SANDBOX_SYNC_STATE_DIR":str(state_dir),"SANDBOX_SYNC_REMOTE_ROOT":str(sandbox_root)}
+    env.pop("UV_WORKING_DIRECTORY",None); env.pop("UV_PROJECT_ENVIRONMENT",None)
+    r=subprocess.run([str(BIN),"stage-deps","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env)
+    assert r.returncode!=0
+    assert "UV_CACHE_DIR=" not in r.stdout
+
+def test_stage_deps_security_validation(tmp_path: Path) -> None:
+    pr, wt = init_host_repo_and_worktree(tmp_path/"sd_sec", branch="feat/sd_sec")
+    (wt/"pyproject.toml").write_text("[project]\nname='x'\n")
+    fake_dir=tmp_path/"fake_sd_sec"
+    fake_dir.mkdir()
+    podman, openshell, podman_log, openshell_log = _make_fake_podman_and_openshell(fake_dir)
+    sandbox_root=tmp_path/"sandbox_sd_sec"; sandbox_root.mkdir()
+    state_dir=tmp_path/"state_sd_sec"
+    env={**os.environ,"OPENSHELL_BIN":str(openshell),"SANDBOX_SYNC_CONTAINER_BIN":str(podman),"SANDBOX_SYNC_STATE_DIR":str(state_dir),"SANDBOX_SYNC_REMOTE_ROOT":str(sandbox_root)}
+    env.pop("UV_WORKING_DIRECTORY",None); env.pop("UV_PROJECT_ENVIRONMENT",None)
+    (wt/".python-version").write_text("3.12;id\n")
+    r=subprocess.run([str(BIN),"stage-deps","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env)
+    assert r.returncode!=0
+    (wt/".python-version").unlink()
+    # extra-index-url quoting
+    r2=subprocess.run([str(BIN),"stage-deps","opencode-stage2","--path",str(wt),"--extra-index-url","https://example.invalid/simple/?a=1&b=2"], capture_output=True, text=True, env=env)
+    assert r2.returncode==0
+    assert "'https://example.invalid/simple/?a=1&b=2'" in podman_log.read_text() or "https://example.invalid/simple/?a=1&b=2" in podman_log.read_text()
+    assert "example.invalid" not in openshell_log.read_text()
+    # symlinked pyproject
+    (wt/"pyproject.toml").unlink()
+    real = tmp_path/"real_py.toml"
+    real.write_text("[project]\nname='x'\n")
+    (wt/"pyproject.toml").symlink_to(real)
+    r3=subprocess.run([str(BIN),"stage-deps","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env)
+    assert r3.returncode!=0
+    (wt/"pyproject.toml").unlink()
+    (wt/"pyproject.toml").write_text("[project]\nname='x'\n")
+    # lockfile-only
+    (wt/"pyproject.toml").unlink()
+    (wt/"uv.lock").write_text("lock")
+    r4=subprocess.run([str(BIN),"stage-deps","opencode-stage2","--path",str(wt)], capture_output=True, text=True, env=env)
+    assert r4.returncode!=0
+
+def test_rm_recursive_clean_nested_succeeds_without_force(tmp_path: Path) -> None:
+    pr, wt = init_host_repo_and_worktree(tmp_path/"rmclean1", branch="feat/rmclean1")
+    pr2, wt2 = init_host_repo_and_worktree(tmp_path/"rmclean2", branch="feat/rmclean2")
+    sandbox_root=tmp_path/"sandbox_rmclean"; sandbox_root.mkdir()
+    fake=make_fake_openshell(tmp_path/"fake_rmclean",phase="Ready")
+    state_dir=tmp_path/"state_rmclean"
+    env=_push_env(fake,state_dir,sandbox_root); env.pop("UV_WORKING_DIRECTORY",None); env.pop("UV_PROJECT_ENVIRONMENT",None)
+    assert subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt),"--dest","parent"], capture_output=True,text=True,env=env).returncode==0
+    assert subprocess.run([str(BIN),"push","opencode-stage2","--path",str(wt2),"--dest","parent/child"], capture_output=True,text=True,env=env).returncode==0
+    for cache in ("uv","npm"): (sandbox_root/".cache"/cache/"parent").mkdir(parents=True,exist_ok=True); (sandbox_root/".cache"/cache/"parent/child").mkdir(parents=True,exist_ok=True)
+    r=subprocess.run([str(BIN),"rm","opencode-stage2","--dest","parent","--recursive"], capture_output=True,text=True,env=env)
+    assert r.returncode==0, r.stderr
+    assert not (sandbox_root/"work"/"parent").exists()
+    j=json.loads((state_dir/"sandboxes"/"opencode-stage2.json").read_text())
+    assert "parent" not in j["repos"] and "parent/child" not in j["repos"]
