@@ -1,0 +1,30 @@
+id: gitlab-ro
+display_name: GitLab (Read-Only, gitlab.com)
+description: Binary-pinned read-only GitLab REST API v4 access for glab with proxy Private-Token credential injection. Clone with a new id and host for additional self-hosted GitLab instances.
+category: other
+inference_capable: false
+credentials:
+- name: gitlab_token
+  description: GitLab personal access token (resolved by OpenShell proxy inside Private-Token header)
+  env_vars:
+  - GITLAB_TOKEN
+  required: true
+  auth_style: header
+  header_name: private-token
+discovery:
+  credentials:
+  - gitlab_token
+endpoints:
+- host: gitlab.com
+  port: 443
+  protocol: rest
+  enforcement: enforce
+  rules:
+  - allow:
+      method: GET
+      path: /api/v4/**
+  - allow:
+      method: HEAD
+      path: /api/v4/**
+binaries:
+- /usr/local/bin/glab
