@@ -66,7 +66,7 @@ def remote_repo_probe(client, sandbox: str, remote_path: str, host_head: str | N
         'if [ -L "$D" ]; then printf "EXISTS=1\\nDIR_SYMLINK=1\\nGIT_SYMLINK=0\\nIS_GIT=0\\nHEAD=\\nDIRTY=0\\nAHEAD=-1\\n"; exit 0; fi; '
         'if [ ! -e "$D" ]; then printf "EXISTS=0\\nDIR_SYMLINK=0\\nGIT_SYMLINK=0\\nIS_GIT=0\\nHEAD=\\nDIRTY=0\\nAHEAD=-1\\n"; exit 0; fi; '
         'if [ ! -d "$D" ]; then printf "EXISTS=1\\nDIR_SYMLINK=0\\nGIT_SYMLINK=0\\nIS_GIT=0\\nHEAD=\\nDIRTY=0\\nAHEAD=-1\\n"; exit 0; fi; '
-        'GS=0; if [ -L "$D/.git" ]; then GS=1; fi; '
+        'if [ -d "$D" ] && [ ! -L "$D" ]; then ID=1; else ID=0; fi; GS=0; if [ -L "$D/.git" ]; then GS=1; fi; '
         'IG=0; if [ "$GS" = "0" ] && [ -d "$D/.git" ]; then IG=1; fi; '
         'H=""; DR=0; AH=-1; '
         'if [ "$IG" = "1" ]; then '
@@ -79,7 +79,7 @@ def remote_repo_probe(client, sandbox: str, remote_path: str, host_head: str | N
         '  fi; '
         '  if [ -n "$B" ] && [ -n "$H" ]; then AH=$(git -C "$D" rev-list --count "$B..HEAD" 2>/dev/null || echo -1); fi; '
         'fi; '
-        'printf "EXISTS=1\\nDIR_SYMLINK=0\\nGIT_SYMLINK=%s\\nIS_GIT=%s\\nHEAD=%s\\nDIRTY=%s\\nAHEAD=%s\\n" "$GS" "$IG" "$H" "$DR" "$AH"'
+        'printf "EXISTS=1\\nDIR_SYMLINK=0\\nGIT_SYMLINK=%s\\nIS_GIT=%s\\nIS_DIR=%s\\nHEAD=%s\\nDIRTY=%s\\nAHEAD=%s\\n" "$GS" "$IG" "$ID" "$H" "$DR" "$AH"'
     )
     argv = ["sh", "-c", script, "_", remote_path, host_head or ""]
     if exclude_subpaths:
@@ -99,6 +99,7 @@ def remote_repo_probe(client, sandbox: str, remote_path: str, host_head: str | N
         "dir_symlink": parsed.get("DIR_SYMLINK") == "1",
         "git_symlink": parsed.get("GIT_SYMLINK") == "1",
         "is_git": parsed.get("IS_GIT") == "1",
+        "is_dir": parsed.get("IS_DIR") == "1",
         "head": parsed.get("HEAD", ""),
         "dirty": int(parsed.get("DIRTY", "0") or 0),
         "ahead_count": int(parsed.get("AHEAD", "-1") or -1),
@@ -268,14 +269,12 @@ def detect_python_version(project_dir: Path, explicit: str | None) -> str:
     return "3.12"
 
 def cmd_stage_deps(args, state_dir: Path):
-    import shutil as _shutil, tarfile, tempfile as _tmp
+    import shutil as _shutil, tempfile as _tmp
     from pathlib import Path as _Path
-    # validate container binary before any openshell call
     container_bin = os.environ.get("SANDBOX_SYNC_CONTAINER_BIN", "podman")
     if not _shutil.which(container_bin):
         print(f"error: container binary not found: {container_bin}", file=sys.stderr)
         return 1
-    # validate find-links dirs
     find_links = getattr(args, "find_links", None) or []
     for d in find_links:
         if not _Path(d).is_dir():
@@ -285,19 +284,16 @@ def cmd_stage_deps(args, state_dir: Path):
         validate_sandbox_name(args.sandbox)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr); return 1
-    # resolve repo_root from host path (use args.path or cwd)
     host_path = _Path(getattr(args, "path", None) or os.getcwd())
     try:
         info = resolve_host_repo(host_path)
         repo_root = info.worktree_root
     except SystemExit as e:
         return e.code if isinstance(e.code,int) else 1
-    # project_dir
     try:
         project_dir = resolve_project_dir(repo_root, getattr(args, "project_dir", ".") or ".")
     except SyncError as e:
         print(f"error: {e}", file=sys.stderr); return 1
-    # validate project_dir exists
     if not project_dir.is_dir():
         print(f"error: project-dir not found: {project_dir}", file=sys.stderr); return 1
     try:
@@ -312,7 +308,6 @@ def cmd_stage_deps(args, state_dir: Path):
             sys.exit(1)
     for _name in ("pyproject.toml", "uv.lock", "package.json", "package-lock.json"):
         _assert_regular(project_dir / _name)
-    # slot
     slot = getattr(args, "dest", None)
     if not slot:
         slot = compute_default_slot(info.primary_repo_root)
@@ -320,11 +315,9 @@ def cmd_stage_deps(args, state_dir: Path):
         validate_slot(slot)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr); return 1
-    # image
     image = getattr(args, "image", None)
     if not image:
         image = resolve_default_sandbox_image(env=os.environ)
-    # gateway
     gw_name = getattr(args, "gateway_name", None) or os.environ.get("OPENSHELL_GATEWAY_NAME","devcluster-k8s")
     gw_endpoint = getattr(args, "gateway_endpoint", None) or os.environ.get("OPENSHELL_GATEWAY_ENDPOINT","https://127.0.0.1:17910")
     client = OpenShellClient(os.environ.get("OPENSHELL_BIN","openshell"), gw_name, gw_endpoint)
@@ -333,89 +326,89 @@ def cmd_stage_deps(args, state_dir: Path):
     safe_slug = slugify_safe(slot)
     remote_root_stage = Path(os.environ.get("SANDBOX_SYNC_REMOTE_ROOT", "/sandbox"))
     platform = getattr(args, "platform", None) or os.environ.get("SANDBOX_SYNC_PLATFORM", "linux/arm64")
-    staging_base_env = os.environ.get("SANDBOX_SYNC_STAGE_TMPDIR")
-    staging_base = Path(staging_base_env) if staging_base_env else (Path.home() / ".cache" / "sandbox-sync" / "staging")
-    staging_base.mkdir(parents=True, exist_ok=True)
-    with _tmp.TemporaryDirectory(dir=str(staging_base), prefix="stage-deps-") as tmpd:
+    with _tmp.TemporaryDirectory(prefix="stage-deps-") as tmpd:
         tmp_path = _Path(tmpd)
         for eco in ecos:
-            out_dir = tmp_path / f"{eco}-out"
-            out_dir.mkdir(parents=True, exist_ok=True)
-            (out_dir / f"{eco}-cache").mkdir(parents=True, exist_ok=True)
+            src_dir = tmp_path / f"{eco}-src"
+            src_dir.mkdir(parents=True, exist_ok=True)
             if eco == "uv":
-                mounts=[]
-                mounts += ["-v", f"{project_dir / 'pyproject.toml'}:/src/pyproject.toml:ro"]
+                _shutil.copy2(project_dir / "pyproject.toml", src_dir / "pyproject.toml")
                 if (project_dir / "uv.lock").is_file():
-                    mounts += ["-v", f"{project_dir / 'uv.lock'}:/src/uv.lock:ro"]
-                for i,d in enumerate(find_links):
-                    mounts += ["-v", f"{_Path(d).resolve()}:/find-links-{i}:ro"]
-                mounts += ["-v", f"{out_dir}:/out"]
-                # build container command
+                    _shutil.copy2(project_dir / "uv.lock", src_dir / "uv.lock")
+            else:
+                _shutil.copy2(project_dir / "package.json", src_dir / "package.json")
+                if (project_dir / "package-lock.json").is_file():
+                    _shutil.copy2(project_dir / "package-lock.json", src_dir / "package-lock.json")
+            if eco == "uv":
                 inner_extra=[]
                 for u in extra_index_urls:
                     inner_extra += ["--extra-index-url", u]
                 for i,_ in enumerate(find_links):
-                    inner_extra += ["--find-links", f"/find-links-{i}"]
-                locked = "--locked" if (project_dir / "uv.lock").is_file() else ""
-                # construct shell command inside container
-                # use sh -c with copy then uv sync
-                # Build uv sync args
+                    inner_extra += ["--find-links", f"/tmp/find-links-{i}"]
                 uv_args = ["uv", "sync", "--python", python_ver]
                 if (project_dir / "uv.lock").is_file():
                     uv_args.append("--locked")
                 uv_args += ["--all-extras", "--all-groups", "--no-install-project"]
                 uv_args += inner_extra
-                # need to run inside container: copy files then run uv sync
-                # Use shell=False for podman run, passing full inner command as args
-                inner_sh = "mkdir -p /tmp/w && cp /src/pyproject.toml /tmp/w/ && if [ -f /src/uv.lock ]; then cp /src/uv.lock /tmp/w/; fi && cd /tmp/w && " + " ".join(_shlex.quote(a) for a in uv_args)
+                uv_cmd = " ".join(_shlex.quote(a) for a in uv_args)
+                inner_sh = f"set -eu; mkdir -p /tmp/w /tmp/out/uv-cache; cp /tmp/src/pyproject.toml /tmp/w/; if [ -f /tmp/src/uv.lock ]; then cp /tmp/src/uv.lock /tmp/w/; fi; cd /tmp/w; {uv_cmd}; tar -czf /tmp/out/uv.tar.gz -C /tmp/out uv-cache"
                 plat_args = ["--platform", platform] if platform else []
-                cmd = [container_bin, "run", "--rm"] + plat_args + mounts + ["--env", "UV_OFFLINE=0", "--env", "UV_PYTHON_DOWNLOADS=never", "--env", "UV_NO_MANAGED_PYTHON=1", "--env", "UV_CACHE_DIR=/out/uv-cache", image, "sh", "-c", inner_sh]
-                r = subprocess.run(cmd, shell=False, capture_output=True, text=True)
-                if r.returncode != 0:
-                    print(r.stderr, file=sys.stderr); return 1
-                # tar cache
+                env_args = ["--env", "UV_OFFLINE=0", "--env", "UV_PYTHON_DOWNLOADS=never", "--env", "UV_NO_MANAGED_PYTHON=1", "--env", "UV_CACHE_DIR=/tmp/out/uv-cache"]
+                r = subprocess.run([container_bin, "create"] + plat_args + env_args + [image, "sh", "-c", inner_sh], shell=False, capture_output=True, text=True)
+                if r.returncode != 0 or not r.stdout.strip():
+                    print(r.stderr or "container create failed", file=sys.stderr); return 1
+                cid = r.stdout.strip()
                 tar_path = tmp_path / f"{eco}.tar.gz"
-                with tarfile.open(tar_path, "w:gz") as tf:
-                    tf.add(out_dir / f"{eco}-cache", arcname=f"{eco}-cache")
-                remote_tar = f"{remote_root_stage}/.cache/sandbox-sync/{safe_slug}-{eco}.tar.gz"
-                target_dir = f"{remote_root_stage}/.cache/{eco}/{slot}"
-                extract_tmp = f"{remote_root_stage}/.cache/sandbox-sync/{safe_slug}-{eco}-extract"
-                eco_dir_name = f"{eco}-cache"
-                client.exec(args.sandbox, ["mkdir", "-p", f"{remote_root_stage}/.cache/sandbox-sync"])
-                client.upload_file(args.sandbox, tar_path, remote_tar)
-                sh_script = "set -eu\ntar_path=\"$1\"; target_dir=\"$2\"; tmp_dir=\"$3\"; inner_dir=\"$4\"\ntrap 'rm -rf \"$tar_path\" \"$tmp_dir\"' EXIT\nrm -rf \"$tmp_dir\" \"$target_dir\"\nmkdir -p \"$tmp_dir\" \"$(dirname \"$target_dir\")\"\ntar -xzf \"$tar_path\" -C \"$tmp_dir\"\nmv \"$tmp_dir/$inner_dir\" \"$target_dir\"\nchmod -R a+rX \"$target_dir\" || true\n"
-                rr = client.exec(args.sandbox, ["sh","-c", sh_script, "_", remote_tar, target_dir, extract_tmp, eco_dir_name])
-                if rr.returncode != 0:
-                    print(rr.stderr, file=sys.stderr); return 1
+                try:
+                    rc = subprocess.run([container_bin, "cp", str(src_dir), f"{cid}:/tmp/src"], shell=False, capture_output=True, text=True)
+                    if rc.returncode != 0:
+                        print(rc.stderr, file=sys.stderr); return 1
+                    for i,d in enumerate(find_links):
+                        rc = subprocess.run([container_bin, "cp", str(_Path(d).resolve()), f"{cid}:/tmp/find-links-{i}"], shell=False, capture_output=True, text=True)
+                        if rc.returncode != 0:
+                            print(rc.stderr, file=sys.stderr); return 1
+                    rc = subprocess.run([container_bin, "start", "-a", cid], shell=False, capture_output=True, text=True)
+                    if rc.returncode != 0:
+                        print(rc.stderr, file=sys.stderr); return 1
+                    rc = subprocess.run([container_bin, "cp", f"{cid}:/tmp/out/{eco}.tar.gz", str(tar_path)], shell=False, capture_output=True, text=True)
+                    if rc.returncode != 0:
+                        print(rc.stderr, file=sys.stderr); return 1
+                finally:
+                    subprocess.run([container_bin, "rm", "-f", cid], shell=False, capture_output=True, text=True)
+            else:
+                npm_cmd = "npm ci --cache /tmp/out/npm-cache --ignore-scripts" if (project_dir / "package-lock.json").is_file() else "npm install --cache /tmp/out/npm-cache --ignore-scripts"
+                inner_sh = f"set -eu; mkdir -p /tmp/w /tmp/out/npm-cache; cp /tmp/src/package*.json /tmp/w/; cd /tmp/w; {npm_cmd}; tar -czf /tmp/out/npm.tar.gz -C /tmp/out npm-cache"
+                plat_args = ["--platform", platform] if platform else []
+                r = subprocess.run([container_bin, "create"] + plat_args + [image, "sh", "-c", inner_sh], shell=False, capture_output=True, text=True)
+                if r.returncode != 0 or not r.stdout.strip():
+                    print(r.stderr or "container create failed", file=sys.stderr); return 1
+                cid = r.stdout.strip()
+                tar_path = tmp_path / f"{eco}.tar.gz"
+                try:
+                    rc = subprocess.run([container_bin, "cp", str(src_dir), f"{cid}:/tmp/src"], shell=False, capture_output=True, text=True)
+                    if rc.returncode != 0:
+                        print(rc.stderr, file=sys.stderr); return 1
+                    rc = subprocess.run([container_bin, "start", "-a", cid], shell=False, capture_output=True, text=True)
+                    if rc.returncode != 0:
+                        print(rc.stderr, file=sys.stderr); return 1
+                    rc = subprocess.run([container_bin, "cp", f"{cid}:/tmp/out/{eco}.tar.gz", str(tar_path)], shell=False, capture_output=True, text=True)
+                    if rc.returncode != 0:
+                        print(rc.stderr, file=sys.stderr); return 1
+                finally:
+                    subprocess.run([container_bin, "rm", "-f", cid], shell=False, capture_output=True, text=True)
+            remote_tar = f"{remote_root_stage}/.cache/sandbox-sync/{safe_slug}-{eco}.tar.gz"
+            target_dir = f"{remote_root_stage}/.cache/{eco}/{slot}"
+            extract_tmp = f"{remote_root_stage}/.cache/sandbox-sync/{safe_slug}-{eco}-extract"
+            eco_dir_name = f"{eco}-cache"
+            client.exec(args.sandbox, ["mkdir", "-p", f"{remote_root_stage}/.cache/sandbox-sync"])
+            client.upload_file(args.sandbox, tar_path, remote_tar)
+            sh_script = "set -eu\ntar_path=\"$1\"; target_dir=\"$2\"; tmp_dir=\"$3\"; inner_dir=\"$4\"\ntrap 'rm -rf \"$tar_path\" \"$tmp_dir\"' EXIT\nrm -rf \"$tmp_dir\" \"$target_dir\"\nmkdir -p \"$tmp_dir\" \"$(dirname \"$target_dir\")\"\ntar -xzf \"$tar_path\" -C \"$tmp_dir\"\nmv \"$tmp_dir/$inner_dir\" \"$target_dir\"\nchmod -R a+rX \"$target_dir\" || true\n"
+            rr = client.exec(args.sandbox, ["sh","-c", sh_script, "_", remote_tar, target_dir, extract_tmp, eco_dir_name])
+            if rr.returncode != 0:
+                print(rr.stderr, file=sys.stderr); return 1
+            if eco == "uv":
                 print(f"uv offline: UV_CACHE_DIR={target_dir}")
-            else: # npm
-                mounts=["-v", f"{project_dir / 'package.json'}:/src/package.json:ro"]
-                if (project_dir / "package-lock.json").is_file():
-                    mounts += ["-v", f"{project_dir / 'package-lock.json'}:/src/package-lock.json:ro"]
-                mounts += ["-v", f"{out_dir}:/out"]
-                if (project_dir / "package-lock.json").is_file():
-                    npm_cmd = "npm ci --cache /out/npm-cache --ignore-scripts"
-                else:
-                    npm_cmd = "npm install --cache /out/npm-cache --ignore-scripts"
-                inner_sh = "mkdir -p /tmp/w && cp /src/package*.json /tmp/w/ && cd /tmp/w && " + npm_cmd
-                plat_args2 = ["--platform", platform] if platform else []
-                cmd = [container_bin, "run", "--rm"] + plat_args2 + mounts + [image, "sh", "-c", inner_sh]
-                r = subprocess.run(cmd, shell=False, capture_output=True, text=True)
-                if r.returncode != 0:
-                    print(r.stderr, file=sys.stderr); return 1
-                tar_path = tmp_path / f"{eco}.tar.gz"
-                with tarfile.open(tar_path, "w:gz") as tf:
-                    tf.add(out_dir / f"{eco}-cache", arcname=f"{eco}-cache")
-                remote_tar = f"{remote_root_stage}/.cache/sandbox-sync/{safe_slug}-{eco}.tar.gz"
-                target_dir = f"{remote_root_stage}/.cache/{eco}/{slot}"
-                extract_tmp = f"{remote_root_stage}/.cache/sandbox-sync/{safe_slug}-{eco}-extract"
-                eco_dir_name = f"{eco}-cache"
-                client.exec(args.sandbox, ["mkdir", "-p", f"{remote_root_stage}/.cache/sandbox-sync"])
-                client.upload_file(args.sandbox, tar_path, remote_tar)
-                sh_script = "set -eu\ntar_path=\"$1\"; target_dir=\"$2\"; tmp_dir=\"$3\"; inner_dir=\"$4\"\ntrap 'rm -rf \"$tar_path\" \"$tmp_dir\"' EXIT\nrm -rf \"$tmp_dir\" \"$target_dir\"\nmkdir -p \"$tmp_dir\" \"$(dirname \"$target_dir\")\"\ntar -xzf \"$tar_path\" -C \"$tmp_dir\"\nmv \"$tmp_dir/$inner_dir\" \"$target_dir\"\nchmod -R a+rX \"$target_dir\" || true\n"
-                rr = client.exec(args.sandbox, ["sh","-c", sh_script, "_", remote_tar, target_dir, extract_tmp, eco_dir_name])
-                if rr.returncode != 0:
-                    print(rr.stderr, file=sys.stderr); return 1
+            else:
                 print(f"npm offline: npm_config_cache={target_dir}")
     return 0
 
@@ -728,7 +721,7 @@ def cmd_push(args, state_dir: Path):
         dest_path = remote_root / "work" / slot
         probe = remote_repo_probe(client, sandbox_name, str(dest_path))
         exists = probe["exists"]
-        if exists and not probe.get("is_git") and not args.update:
+        if exists and not probe.get("is_git") and not args.update and probe.get("is_dir", False) and not probe.get("dir_symlink", False):
             # push-order resilience: allow parent init if child tracked
             has_child = any(s.startswith(f"{slot}/") for s in StateStore(state_dir).load(sandbox_name).get("repos", {}))
             if not has_child:
