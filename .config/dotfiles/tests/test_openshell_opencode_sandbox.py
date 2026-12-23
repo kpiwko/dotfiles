@@ -1081,3 +1081,60 @@ def test_sandbox_agents_md_documents_multi_repo_work_layout_without_host_leakage
     assert "origin/" in text
     assert "/Users/kpiwko" not in text
     assert "~/.dotfiles" not in text
+
+# --- forge provider profile contracts ---
+
+def _load_provider(name):
+    import yaml
+    return yaml.safe_load((OPENCODE / f"providers/{name}.yaml").read_text())
+
+def test_github_ro_profile_contract():
+    prov = _load_provider("github-ro")
+    assert prov["id"] == "github-ro"
+    assert prov["inference_capable"] is False
+    assert prov["binaries"] == ["/usr/local/bin/gh"]
+    cred = prov["credentials"][0]
+    assert cred["name"] == "github_token"
+    assert cred["env_vars"] == ["GH_TOKEN"]
+    assert cred["auth_style"] == "bearer"
+    assert cred["header_name"] == "authorization"
+    assert cred["required"] is True
+    ep = prov["endpoints"][0]
+    assert ep["host"] == "api.github.com"
+    assert ep["port"] == 443
+    assert ep["protocol"] == "rest"
+    assert ep["enforcement"] == "enforce"
+    methods = {r["allow"]["method"] for r in ep["rules"]}
+    assert methods == {"GET", "HEAD"}
+    for r in ep["rules"]:
+        assert r["allow"]["method"] not in {"POST","PUT","PATCH","DELETE"}
+    assert "graphql" not in str(ep["rules"]).lower()
+
+def test_gitlab_ro_profile_contract():
+    prov = _load_provider("gitlab-ro")
+    assert prov["id"] == "gitlab-ro"
+    assert prov["inference_capable"] is False
+    assert prov["binaries"] == ["/usr/local/bin/glab"]
+    cred = prov["credentials"][0]
+    assert cred["name"] == "gitlab_token"
+    assert cred["env_vars"] == ["GITLAB_TOKEN"]
+    assert cred["auth_style"] == "header"
+    assert cred["header_name"] == "private-token"
+    assert cred["required"] is True
+    ep = prov["endpoints"][0]
+    assert ep["host"] == "gitlab.com"
+    assert ep["port"] == 443
+    assert ep["protocol"] == "rest"
+    assert ep["enforcement"] == "enforce"
+    methods = {r["allow"]["method"] for r in ep["rules"]}
+    assert methods == {"GET", "HEAD"}
+    for r in ep["rules"]:
+        assert r["allow"]["method"] not in {"POST","PUT","PATCH","DELETE"}
+        assert r["allow"]["path"].startswith("/api/v4/")
+    assert "graphql" not in str(ep["rules"]).lower()
+
+def test_policy_has_no_forge_endpoints():
+    pol = _policy()
+    hosts = " ".join(e["host"] for p in pol["network_policies"].values() for e in p["endpoints"])
+    assert "github.com" not in hosts
+    assert "gitlab.com" not in hosts
