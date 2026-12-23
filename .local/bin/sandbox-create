@@ -368,12 +368,18 @@ def resolve_context(argv: Sequence[str] | None = None, env: Mapping[str, str] | 
     gitlab_host = args.gitlab_host
     provider_name_re = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
     if github_provider is not None:
-        validate_non_dashed(github_provider, "github-provider")
+        try:
+            validate_non_dashed(github_provider, "github-provider")
+        except ValueError as e:
+            parser.error(str(e))
         if not provider_name_re.match(github_provider):
             parser.error(f"invalid --github-provider: {github_provider!r}")
     if gitlab_providers is not None:
         for gp in gitlab_providers:
-            validate_non_dashed(gp, "gitlab-provider")
+            try:
+                validate_non_dashed(gp, "gitlab-provider")
+            except ValueError as e:
+                parser.error(str(e))
             if not provider_name_re.match(gp):
                 parser.error(f"invalid --gitlab-provider: {gp!r}")
         # dedup preserving order
@@ -385,7 +391,10 @@ def resolve_context(argv: Sequence[str] | None = None, env: Mapping[str, str] | 
                 deduped.append(gp)
         gitlab_providers = deduped
     if gitlab_host is not None:
-        validate_non_dashed(gitlab_host, "gitlab-host")
+        try:
+            validate_non_dashed(gitlab_host, "gitlab-host")
+        except ValueError as e:
+            parser.error(str(e))
         if not gitlab_providers:
             parser.error("--gitlab-host requires --gitlab-provider")
         if args.config_only:

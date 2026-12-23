@@ -633,22 +633,37 @@ def test_forge_gitlab_opt_in_multi_and_dedup_and_host(tmp_path, clean_env):
 
 def test_forge_validation_exit2(tmp_path, clean_env):
     env, _, _ = _isolated_env(clean_env, tmp_path)
-    cases = [
-        (["--gitlab-host", "gitlab.example.com"],),
-        (["--gitlab-host", "https://gitlab.example.com"],),
-        (["--gitlab-host", "gitlab.example.com/api"],),
-        (["--gitlab-host", "localhost"],),
-        (["--gitlab-host", "-bad.example.com"],),
-        (["--github-provider", "Bad_Name"],),
-        (["--github-provider", "-bad"],),
-        (["--github-provider", "foo/bar"],),
-        (["--gitlab-provider", "Bad_Name"],),
+    # Malformed hosts must be validated with provider enabled, proving hostname validator rejects them
+    malformed_host_cases = [
+        ["--gitlab-provider", "gitlab-ro", "--gitlab-host", "https://gitlab.example.com"],
+        ["--gitlab-provider", "gitlab-ro", "--gitlab-host", "gitlab.example.com/api"],
+        ["--gitlab-provider", "gitlab-ro", "--gitlab-host", "localhost"],
+        ["--gitlab-provider", "gitlab-ro", "--gitlab-host=-bad.example.com"],
     ]
-    # need gitlab-provider for host cases that should fail validation before openshell
-    for args in cases:
+    for args in malformed_host_cases:
         (tmp_path / "openshell-argv.log").write_text("")
-        r = run_script(SANDBOX_CREATE, *args[0], env=env)
-        assert r.returncode == 2, f"{args[0]} got {r.returncode} {r.stderr}"
+        r = run_script(SANDBOX_CREATE, *args, env=env)
+        assert r.returncode == 2, f"{args} got {r.returncode} {r.stderr}"
+        assert "gitlab-host" in r.stderr.lower()
+        assert "requires --gitlab-provider" not in r.stderr.lower()
+        assert _calls(tmp_path / "openshell-argv.log") == []
+    # missing provider case
+    (tmp_path / "openshell-argv.log").write_text("")
+    r = run_script(SANDBOX_CREATE, "--gitlab-host", "gitlab.example.com", env=env)
+    assert r.returncode == 2
+    assert "requires --gitlab-provider" in r.stderr.lower()
+    assert _calls(tmp_path / "openshell-argv.log") == []
+    # provider validation cases
+    provider_cases = [
+        ["--github-provider", "Bad_Name"],
+        ["--github-provider", "-bad"],
+        ["--github-provider", "foo/bar"],
+        ["--gitlab-provider", "Bad_Name"],
+    ]
+    for args in provider_cases:
+        (tmp_path / "openshell-argv.log").write_text("")
+        r = run_script(SANDBOX_CREATE, *args, env=env)
+        assert r.returncode == 2, f"{args} got {r.returncode} {r.stderr}"
         assert _calls(tmp_path / "openshell-argv.log") == []
 
     # config-only with gitlab-host fails, with github-provider skips
