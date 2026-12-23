@@ -48,8 +48,14 @@ class ResolvedProvider:
     remote_path: str | None = None
     provider_flag: str | None = None
 
+GH_BINARY = "/usr/local/bin/gh"
+GLAB_BINARY = "/usr/local/bin/glab"
+GITHUB_PROVIDER_DEFAULT = "github-ro"
+GITLAB_PROVIDER_DEFAULT = "gitlab-ro"
 JIRA_PROVIDER_SPEC = ProviderSpec(name="jira-cloud", binary=JIRA_BINARY, flag_template="--provider jira-cloud", config_env_var="JIRA_CONFIG_FILE")
-PROVIDERS = (JIRA_PROVIDER_SPEC,)
+GITHUB_PROVIDER_SPEC = ProviderSpec(name="github-ro", binary=GH_BINARY, flag_template="--provider github-ro")
+GITLAB_PROVIDER_SPEC = ProviderSpec(name="gitlab-ro", binary=GLAB_BINARY, flag_template="--provider gitlab-ro")
+PROVIDERS = (JIRA_PROVIDER_SPEC, GITHUB_PROVIDER_SPEC, GITLAB_PROVIDER_SPEC)
 
 @dataclasses.dataclass
 class CreateContext:
@@ -65,6 +71,7 @@ class CreateContext:
     jira_provider: str
     jira_config: Path
     no_jira: bool
+    gitlab_host: str | None = None
     providers: tuple[ResolvedProvider, ...] = ()
 
 class SandboxCreateError(RuntimeError):
@@ -320,6 +327,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--jira-provider", default=None, help=f"Jira provider (default: {JIRA_PROVIDER_DEFAULT})")
     p.add_argument("--jira-config", default=None, help=f"Jira config file (default: {JIRA_CONFIG_TEMPLATE_DEFAULT})")
     p.add_argument("--no-jira", action="store_true", help="disable Jira integration")
+    p.add_argument("--github-provider", nargs="?", const=GITHUB_PROVIDER_DEFAULT, default=None, help="enable opt-in read-only GitHub provider (default name when bare: github-ro)")
+    p.add_argument("--gitlab-provider", action="append", nargs="?", const=GITLAB_PROVIDER_DEFAULT, default=None, help="enable opt-in read-only GitLab provider (repeatable for multiple instances; default name when bare: gitlab-ro)")
+    p.add_argument("--gitlab-host", default=None, help="optional GITLAB_HOST exported into sandbox when --gitlab-provider is set (for self-hosted GitLab)")
     return p
 
 def resolve_context(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> CreateContext:
@@ -352,10 +362,51 @@ def resolve_context(argv: Sequence[str] | None = None, env: Mapping[str, str] | 
         jira_config = Path(home) / ".config/.jira/.config.yml"
     openshell_bin = env.get("OPENSHELL_BIN", OPENSHELL_BIN)
     no_jira = args.no_jira
+    # github/gitlab validation
+    github_provider = args.github_provider
+    gitlab_providers = args.gitlab_provider
+    gitlab_host = args.gitlab_host
+    provider_name_re = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
+    if github_provider is not None:
+        validate_non_dashed(github_provider, "github-provider")
+        if not provider_name_re.match(github_provider):
+            parser.error(f"invalid --github-provider: {github_provider!r}")
+    if gitlab_providers is not None:
+        for gp in gitlab_providers:
+            validate_non_dashed(gp, "gitlab-provider")
+            if not provider_name_re.match(gp):
+                parser.error(f"invalid --gitlab-provider: {gp!r}")
+        # dedup preserving order
+        seen = set()
+        deduped = []
+        for gp in gitlab_providers:
+            if gp not in seen:
+                seen.add(gp)
+                deduped.append(gp)
+        gitlab_providers = deduped
+    if gitlab_host is not None:
+        validate_non_dashed(gitlab_host, "gitlab-host")
+        if not gitlab_providers:
+            parser.error("--gitlab-host requires --gitlab-provider")
+        if args.config_only:
+            parser.error("--gitlab-host requires --gitlab-provider")
+        if gitlab_host.startswith("-"):
+            parser.error(f"invalid --gitlab-host: {gitlab_host!r}")
+        if not re.match(r"^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)+$", gitlab_host):
+            parser.error(f"invalid --gitlab-host: {gitlab_host!r}")
+
     providers: tuple[ResolvedProvider, ...] = ()
     if not args.config_only and not no_jira:
         providers = (ResolvedProvider(spec=JIRA_PROVIDER_SPEC, enabled=True, host_config=jira_config, remote_path=REMOTE_JIRA_CONFIG, provider_flag=jira_provider),)
-    ctx = CreateContext(gateway_name=gateway_name, gateway_endpoint=gateway_endpoint, name=args.name, cpu=args.cpu, memory=args.memory, stage_dir=stage_dir, config=config, config_only=args.config_only, openshell_bin=openshell_bin, jira_provider=jira_provider, jira_config=jira_config, no_jira=no_jira, providers=providers)
+    if not args.config_only:
+        extra: list[ResolvedProvider] = list(providers)
+        if github_provider is not None:
+            extra.append(ResolvedProvider(spec=GITHUB_PROVIDER_SPEC, enabled=True, provider_flag=github_provider))
+        if gitlab_providers:
+            for gl_prov in gitlab_providers:
+                extra.append(ResolvedProvider(spec=GITLAB_PROVIDER_SPEC, enabled=True, provider_flag=gl_prov))
+        providers = tuple(extra)
+    ctx = CreateContext(gateway_name=gateway_name, gateway_endpoint=gateway_endpoint, name=args.name, cpu=args.cpu, memory=args.memory, stage_dir=stage_dir, config=config, config_only=args.config_only, openshell_bin=openshell_bin, jira_provider=jira_provider, jira_config=jira_config, no_jira=no_jira, gitlab_host=gitlab_host, providers=providers)
     return ctx
 
 def _delete_cmd(ctx):
@@ -404,6 +455,8 @@ def create_sandbox(ctx: CreateContext, env: Mapping[str, str]) -> int:
     for k, v in SANDBOX_ENV.items():
         create_args += ["--env", f"{k}={v}"]
     create_args += ["--env-from", "AGENTGATEWAY_API_KEY"]
+    if ctx.gitlab_host:
+        create_args += ["--env", f"GITLAB_HOST={ctx.gitlab_host}"]
     for prov in ctx.providers:
         if prov.provider_flag:
             create_args += ["--provider", prov.provider_flag]
@@ -429,7 +482,11 @@ def create_sandbox(ctx: CreateContext, env: Mapping[str, str]) -> int:
         if obs_ != expected_path:
             raise SandboxCreateError(f"{binary_name} binary in '{ctx.name}' resolves to '{obs_}', but expected '{expected_path}'. Every request would be denied. Fix the policy path or the image, then: {_delete_cmd(ctx)}")
     _verify_binary("opencode", OPENCODE_BINARY)
+    seen_binaries: set[str] = set()
     for prov in ctx.providers:
+        if prov.spec.binary in seen_binaries:
+            continue
+        seen_binaries.add(prov.spec.binary)
         _verify_binary(prov.spec.binary.rsplit("/",1)[-1], prov.spec.binary)
     print(f"sandbox-create: '{ctx.name}' is ready (opencode at {OPENCODE_BINARY})")
     print(f"  exec:   {ctx.openshell_bin} -g {ctx.gateway_name} --gateway-endpoint {ctx.gateway_endpoint} sandbox exec -n {ctx.name} -- opencode")

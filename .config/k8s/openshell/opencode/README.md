@@ -1,6 +1,6 @@
 # OpenCode Sandbox (OpenShell)
 
-Disposable OpenCode sandbox on the pinned OpenShell 0.1.8 gateway: inference through AgentGateway (`:4000` REST, `:4001` MCP), OTEL traces into MLflow experiment 23, and deny-by-default egress. Creating or deleting a sandbox is an explicit operator action; nothing here is applied by `deploy.sh`.
+Disposable OpenCode sandbox on the pinned OpenShell 0.1.8 gateway: inference through AgentGateway (`:4000` REST, `:4001` MCP), OTEL traces into MLflow experiment 23, and deny-by-default egress via `sandbox-policy.yaml`; read-only forge access is via opt-in providers (`providers/github-ro.yaml`, `providers/gitlab-ro.yaml`). Creating or deleting a sandbox is an explicit operator action; nothing here is applied by `deploy.sh`.
 
 | CLI / File | Purpose |
 | --- | --- |
@@ -11,6 +11,8 @@ Disposable OpenCode sandbox on the pinned OpenShell 0.1.8 gateway: inference thr
 | `opencode.json` | OpenCode config: `agentgateway` + `agentgateway-gemini` providers, OTEL plugin, `tracePropagationProviders` |
 | `config/` | `cli.json` (no `service.json`), `AGENTS.md`, `JIRA.md`, `agents/`, `skills/code-quality/SKILL.md`, `jira-config.example.yml` |
 | `providers/jira-cloud.yaml` | One-time `jira-cloud` provider profile for Jira CLI |
+| `providers/github-ro.yaml` | One-time `github-ro` read-only provider for GitHub CLI (`gh`) |
+| `providers/gitlab-ro.yaml` | One-time `gitlab-ro` read-only provider for GitLab CLI (`glab`) |
 
 ## Prerequisites
 
@@ -58,6 +60,7 @@ sandbox-create [--name NAME] [--gateway-endpoint URL] [--gateway-name NAME]
                [--stage-dir PATH] [--config PATH] [--config-only]
                [--cpu QTY] [--memory QTY]
                [--jira-provider NAME] [--jira-config PATH] [--no-jira]
+               [--github-provider [NAME]] [--gitlab-provider [NAME]] [--gitlab-host HOST]
 ```
 
 | Flag / Env | Default | Notes |
@@ -72,6 +75,9 @@ sandbox-create [--name NAME] [--gateway-endpoint URL] [--gateway-name NAME]
 | `--memory` | `2Gi` | Memory request/limit (default: 2Gi) |
 | `--jira-provider` / `OPENSHELL_JIRA_PROVIDER` | `jira-cloud` | |
 | `--jira-config` / `JIRA_CONFIG_FILE` | `~/.config/.jira/.config.yml` | `--no-jira` skips provider + config + `jira` check but still uploads `config/JIRA.md` |
+| `--github-provider [NAME]` | `github-ro` | Opt-in read-only GitHub provider |
+| `--gitlab-provider [NAME]` | `gitlab-ro` | Opt-in read-only GitLab provider (repeatable) |
+| `--gitlab-host` | — | `GITLAB_HOST` exported when `--gitlab-provider` is set |
 
 Behavior: validates `AGENTGATEWAY_API_KEY`, policy/config files, `config/` assets, Jira config (with `find_embedded_secret_keys` secret-absence check), and `OPENSHELL_BIN` before any cluster call; refuses existing name via `sandbox get` pre-check; creates from `IMAGE` with `--env HOME=/sandbox --env SHELL=/bin/zsh --env AGENTGATEWAY_BASE_URL --env AGENTGATEWAY_GEMINI_BASE_URL --env AGENTGATEWAY_MCP_BASE_URL --env OPENCODE_OTLP_ENDPOINT --env-from AGENTGATEWAY_API_KEY --provider jira-cloud -- sleep infinity`; uploads in order (`opencode.json`, `cli.json`, `AGENTS.md`, `agents/`, `skills/code-quality`, `JIRA.md`, Jira config) with `--no-git-ignore` as regular files (no symlinks — OpenShell 0.1.8 preserves symlinks verbatim); verifies `/usr/local/bin/opencode` (and `/usr/local/bin/jira` unless `--no-jira`/`--config-only`); prints follow-up `exec`/`stop`/`start`/`delete` hints.
 
@@ -126,6 +132,8 @@ PVC sizing: `workspaceDefaultStorageSize: 8Gi` on `local-path` (no volume expans
 
 **Jira CLI:** OpenShell `jira-cloud` provider profile — `jira` pinned to `/usr/local/bin/jira`, Basic-auth placeholder rewrite (zero raw `JIRA_API_TOKEN` in `/sandbox`), secret-absence guard via `find_embedded_secret_keys`, per ADR `0004`.
 
+**Forge CLIs (opt-in read-only):** Default OFF — zero GitHub/GitLab egress unless explicitly enabled. `GET`/`HEAD`-only REST enforcement (`api.github.com` for `/usr/local/bin/gh`, `/api/v4/**` for `/usr/local/bin/glab`), zero GraphQL/write methods, zero raw tokens in `/sandbox`. One-time setup: `openshell profile lint providers/<name>.yaml && openshell profile import -f providers/<name>.yaml --global && openshell -g devcluster-k8s --gateway-endpoint https://127.0.0.1:17910 provider create --name <name> --type <name> --from-existing`. Multi-instance GitLab: OpenShell 0.1.8 pins one literal `host:` per provider profile; for additional self-hosted GitLab instances, copy `providers/gitlab-ro.yaml` with a distinct `id:` and `host:`, import/create a provider, and attach with `--gitlab-provider <name> --gitlab-host <host>` (repeatable).
+
 **Telemetry:** Baked-in `/usr/local/share/opencode/plugins/opencode-plugin-otel` (directory under read-only `/usr`, not npm), `OPENCODE_OTLP_ENDPOINT` as collector base URL, plugin appends `POST /v1/traces` to `otel-collector.ai-dev.svc.cluster.local:4318`, MLflow experiment 23, `tracePropagationProviders: ["agentgateway", "agentgateway-gemini"]`.
 
 ## Security Posture & Policy
@@ -145,7 +153,7 @@ Policy editing:
 3. Delete and recreate sandbox (`--policy` is create-time only).
 4. If image lacks a `filesystem_policy` path, delete that single path — never lower `landlock.compatibility` to `best_effort`.
 
-**Not included:** no mounted host repositories/shared `.git`/`$HOME`; no GitHub/GitLab credentials/SSH agent; no Dex/OIDC; no Caddy SSH; no workspace persistence beyond disposable `/sandbox`.
+**Not included:** no mounted host repositories/shared `.git`/`$HOME`; no raw GitHub/GitLab credentials/SSH agent in `/sandbox` (opt-in read-only proxy providers only, never raw tokens); no Dex/OIDC; no Caddy SSH; no workspace persistence beyond disposable `/sandbox`.
 
 ## Workload Image & Upgrades
 

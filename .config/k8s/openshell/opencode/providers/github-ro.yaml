@@ -1,0 +1,30 @@
+id: github-ro
+display_name: GitHub (Read-Only)
+description: Binary-pinned read-only GitHub REST API access for gh with proxy Bearer credential injection.
+category: other
+inference_capable: false
+credentials:
+- name: github_token
+  description: GitHub personal access token (resolved by OpenShell proxy inside Authorization Bearer header)
+  env_vars:
+  - GH_TOKEN
+  required: true
+  auth_style: bearer
+  header_name: authorization
+discovery:
+  credentials:
+  - github_token
+endpoints:
+- host: api.github.com
+  port: 443
+  protocol: rest
+  enforcement: enforce
+  rules:
+  - allow:
+      method: GET
+      path: /**
+  - allow:
+      method: HEAD
+      path: /**
+binaries:
+- /usr/local/bin/gh
